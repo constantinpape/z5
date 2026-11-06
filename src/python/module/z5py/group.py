@@ -231,7 +231,8 @@ class Group(Mapping):
                 ``'zlib'``, ``'bzip2'``, ``'xz'`` and ``'lz4'`` are stored as the zarr-python
                 ``numcodecs.*`` codecs: these are not in the zarr v3 spec, other implementations
                 may not read them, and creating such a dataset emits a ``NonPortableCodecWarning``.
-            fillvalue (float): fillvalue for empty chunks (only zarr) (default: 0).
+            fillvalue (scalar): value of elements in chunks that were never written,
+                kept exactly in the dataset's dtype (only zarr) (default: 0).
             n_threads (int): number of threads used for chunk I/O (default: 1).
             shards (tuple): shard shape, a multiple of ``chunks``; enables the
                 ``sharding_indexed`` codec (only zarr v3) (default: None).
