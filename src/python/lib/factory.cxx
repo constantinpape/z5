@@ -33,25 +33,30 @@ namespace z5 {
                                    const std::string & chunk_key_encoding,
                                    const std::vector<std::optional<std::string>> & dimension_names,
                                    const std::vector<std::size_t> & transpose_order,
-                                   const bool crc32c){
+                                   const bool crc32c,
+                                   const std::optional<std::string> fill_value_base64){
                 DatasetOptions options;
                 options.compressor = compression;
                 types::jsonToCompressionType(nlohmann::json::parse(copts), options.compressionOptions);
-                // z5py passes the fill value as an exact Python int or float (a str for
-                // a string dataset); whether
-                // it fits the data type is decided here, as for the C++ API
-                // (createDatasetMetadata normalizes it the same way), and an
-                // invalid one is a ValueError
+                // z5py passes the fill value as an exact Python int or float, a str
+                // for a string dataset, or, for a bytes dataset, its bytes
+                // base64-encoded (so they arrive as text); whether it fits the data
+                // type is decided here, as for the C++ API (createDatasetMetadata
+                // normalizes it the same way), and an invalid one is a ValueError
+                types::FillValue value = fill_value;
+                if(fill_value_base64) {
+                    value = util::base64Decode(*fill_value_base64);
+                }
                 const auto dtypeIt = types::Datatypes::n5ToDtype().find(dtype);
                 if(dtypeIt != types::Datatypes::n5ToDtype().end()) {
                     try {
-                        types::normalizeFillValue(fill_value, dtypeIt->second,
+                        types::normalizeFillValue(value, dtypeIt->second,
                                                   root.isZarr() && zarr_format == 3);
                     } catch(const std::runtime_error & e) {
                         throw nb::value_error(e.what());
                     }
                 }
-                options.fillValue = fill_value;
+                options.fillValue = value;
                 options.zarrDelimiter = dimension_separator;
                 options.zarrFormat = zarr_format;
                 options.chunkKeyEncoding = chunk_key_encoding;
@@ -73,6 +78,7 @@ namespace z5 {
             nb::arg("dimension_names")=std::vector<std::optional<std::string>>(),
             nb::arg("transpose_order")=std::vector<std::size_t>(),
             nb::arg("crc32c")=false,
+            nb::arg("fill_value_base64")=nb::none(),
             nb::call_guard<nb::gil_scoped_release>());
     }
 
