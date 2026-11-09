@@ -174,7 +174,9 @@ class Dataset:
                    np.dtype('float16'): 'float16',
                    np.dtype('float32'): 'float32',
                    np.dtype('float64'): 'float64',
-                   np.dtype('bool'): 'bool'}
+                   np.dtype('bool'): 'bool',
+                   np.dtype('complex64'): 'complex64',
+                   np.dtype('complex128'): 'complex128'}
 
     # Compression libraries supported by zarr format
     compressors_zarr = tuple(comp for comp in COMPRESSORS_ZARR if AVAILABLE_COMPRESSORS[comp])
@@ -378,25 +380,26 @@ class Dataset:
 
     @staticmethod
     def _fill_value_scalar(fillvalue, dtype):
-        """ ``fillvalue`` as an exact Python int or float, for the C++ layer.
+        """ ``fillvalue`` as an exact Python int, float or complex, for the C++ layer.
 
         The value is not cast to ``dtype``: numpy would wrap or truncate values
         that don't fit (``np.int64(300)`` as int8 is 44). The C++ layer checks
         the value against the data type instead, as it does for the C++ API.
 
         Raises:
-            ValueError: if ``fillvalue`` is not a real number scalar, or is an
+            ValueError: if ``fillvalue`` is not a number scalar, or is an
                 integer that no 64-bit integer type holds for an integer ``dtype``.
         """
         value = np.asarray(fillvalue)
         if value.ndim != 0:
             raise ValueError("Fill value %r must be a scalar" % (fillvalue,))
-        # numpy scalars become the exact Python int / float (np.uint64(2**64 - 1)
+        # numpy scalars become the exact Python int / float / complex (np.uint64(2**64 - 1)
         # stays an int); Python ints beyond 64 bits come back as themselves
         item = value.item()
         if isinstance(item, bool):
             item = int(item)
-        if not isinstance(item, (int, float)):
+        # a complex value for a real data type is refused by the C++ layer
+        if not isinstance(item, (int, float, complex)):
             raise ValueError("Fill value %r is not valid for data type %s: expected a number"
                              % (fillvalue, dtype))
         if isinstance(item, int) and not -2**63 <= item < 2**64:

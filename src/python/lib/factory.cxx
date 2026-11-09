@@ -4,6 +4,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/variant.h>
+#include <nanobind/stl/complex.h>
 
 #include "z5/factory.hxx"
 
@@ -38,8 +39,8 @@ namespace z5 {
                 DatasetOptions options;
                 options.compressor = compression;
                 types::jsonToCompressionType(nlohmann::json::parse(copts), options.compressionOptions);
-                // z5py passes the fill value as an exact Python int or float, a str
-                // for a string dataset, or, for a bytes dataset, its bytes
+                // z5py passes the fill value as an exact Python int, float or
+                // complex, a str for a string dataset, or, for a bytes dataset, its bytes
                 // base64-encoded (so they arrive as text); whether it fits the data
                 // type is decided here, as for the C++ API (createDatasetMetadata
                 // normalizes it the same way), and an invalid one is a ValueError
