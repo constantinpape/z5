@@ -133,7 +133,7 @@ namespace util {
     // region (i.e. the shard is corrupt)
     inline bool parseShardIndex(const std::vector<char> & shard, std::size_t nSlots,
                                 std::vector<ShardEntry> & entries,
-                                const ShardIndexLayout & layout=ShardIndexLayout()) {
+                                const ShardIndexLayout & layout) {
         const std::size_t indexSize = 16 * nSlots;
         const std::size_t footer = layout.size(nSlots);
         if(shard.size() < footer) {
@@ -190,7 +190,7 @@ namespace util {
     // build a shard file from per-slot inner chunk blobs (empty vector -> empty slot)
     inline void buildShard(const std::vector<std::vector<char>> & blobs,
                            std::vector<char> & out,
-                           const ShardIndexLayout & layout=ShardIndexLayout()) {
+                           const ShardIndexLayout & layout) {
         const std::size_t nSlots = blobs.size();
         out.clear();
         std::vector<ShardEntry> entries(nSlots);

@@ -42,9 +42,7 @@ namespace generic {
                                                            shardShape_(metadata.shardShape),
                                                            chunksPerShard_(util::chunksPerShard(metadata.shardShape, metadata.chunkShape)),
                                                            nSlots_(util::numShardSlots(chunksPerShard_)),
-                                                           indexLayout_{metadata.shardIndexAtStart,
-                                                                        metadata.shardIndexBigEndian,
-                                                                        metadata.shardIndexChecksum} {
+                                                           indexLayout_(metadata.shardIndex) {
             // sharding implies zarr v3; seed the cache so chunk handles never probe
             handle_.setIsZarr(true);
         }
