@@ -229,7 +229,13 @@ namespace z5 {
             // shapes and stuff
             //
             .def_prop_ro("shape", [](const Dataset & ds){return ds.shape();})
-            .def_prop_ro("len", [](const Dataset & ds){return ds.shape(0);})
+            .def_prop_ro("len", [](const Dataset & ds){
+                // as numpy, a zero-dimensional dataset has no length
+                if(ds.dimension() == 0) {
+                    throw nb::type_error("len() of unsized object");
+                }
+                return ds.shape(0);
+            })
             .def_prop_ro("chunks", [](const Dataset & ds){return ds.defaultChunkShape();})
             .def_prop_ro("shards", [](const Dataset & ds){return ds.shardShape();})
             .def_prop_ro("dimension_names", [](const Dataset & ds){return ds.dimensionNames();})
@@ -256,6 +262,14 @@ namespace z5 {
                 nlohmann::json j;
                 types::compressionTypeToJson(opts, j);
                 return j.dump();
+            })
+
+            // the fill value's bytes (one element, little-endian); z5py views them
+            // with the dataset's dtype, so 64-bit integers are exact
+            .def_prop_ro("fill_value_bytes", [](const Dataset & ds){
+                char buffer[32] = {};
+                ds.getFillValue(buffer);
+                return nb::bytes(buffer, types::datatypeSize(ds.getDtype()));
             })
 
             .def("remove_chunk", &Dataset::removeChunk, nb::arg("chunk_id"),
