@@ -651,6 +651,24 @@ namespace z5 {
             internalCompressionOptions["level"] = 1;
         }
         #endif
+        // the xz integrity check (numcodecs.lzma "check"): -1 is the xz default (CRC64,
+        // not written to the metadata), otherwise one of liblzma's lzma_check values.
+        // Validated here, since liblzma would only refuse it at the first chunk write
+        #ifdef WITH_XZ
+        if(internalCompressor == types::xz) {
+            const auto check = internalCompressionOptions.find("check");
+            if(check != internalCompressionOptions.end()) {
+                const int * value = std::get_if<int>(&check->second);
+                if(value == nullptr || (*value != -1 && *value != 0 && *value != 1 && *value != 4 && *value != 10)) {
+                    throw std::runtime_error("z5::createDatasetMetadata: invalid xz check, "
+                                             "must be -1 (default), 0 (none), 1 (CRC32), 4 (CRC64) or 10 (SHA256)");
+                }
+                if(*value == -1) {
+                    internalCompressionOptions.erase(check);
+                }
+            }
+        }
+        #endif
         types::defaultCompressionOptions(internalCompressor, internalCompressionOptions, createAsZarr);
 
         // sharding is only valid for zarr v3, and the shard shape must be a

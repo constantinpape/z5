@@ -1,3 +1,4 @@
+#include <fstream>
 #include <random>
 #include "gtest/gtest.h"
 
@@ -303,6 +304,51 @@ namespace z5 {
             meta.toJson(j);
             ASSERT_EQ(j["codecs"][1]["name"], "numcodecs.lz4");
             ASSERT_EQ(j["codecs"][1]["configuration"]["acceleration"], c.second);
+        }
+    }
+    #endif
+
+
+    #ifdef WITH_XZ
+    TEST_F(FactoryTest, CreateDatasetXzCheck) {
+        // the xz check is validated on creation, before any metadata is written
+        fs::path p = tmp / "f.zr";
+        z5::filesystem::handle::File file(p);
+        z5::createFile(file, true, 3);
+
+        for(const int check : {-1, 0, 1, 4, 10}) {
+            DatasetOptions options;
+            options.compressor = "xz";
+            options.zarrFormat = 3;
+            options.compressionOptions["check"] = check;
+            const std::string name = "xz" + std::to_string(check);
+            auto ds = createDataset(file, name, "int32",
+                                    types::ShapeType({100, 100, 100}),
+                                    types::ShapeType({10, 10, 10}),
+                                    options);
+            checkDataset<int32_t>(ds);
+
+            // as stored (reading the metadata resolves the default check to CRC64)
+            nlohmann::json j;
+            std::ifstream(p / name / "zarr.json") >> j;
+            const auto & config = j["codecs"][1]["configuration"];
+            if(check == -1) {
+                ASSERT_FALSE(config.contains("check"));
+            } else {
+                ASSERT_EQ(config["check"], check);
+            }
+        }
+
+        for(const int check : {2, 11, -2}) {
+            DatasetOptions options;
+            options.compressor = "xz";
+            options.zarrFormat = 3;
+            options.compressionOptions["check"] = check;
+            ASSERT_THROW(createDataset(file, "bad", "int32",
+                                       types::ShapeType({100, 100, 100}),
+                                       types::ShapeType({10, 10, 10}),
+                                       options), std::runtime_error);
+            ASSERT_FALSE(fs::exists(p / "bad"));
         }
     }
     #endif

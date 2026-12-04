@@ -187,8 +187,9 @@ class Dataset:
         elif compression == 'bzip2':
             default_opts = {'level': 5}
         elif compression == 'xz':
-            # level is the lzma preset
-            default_opts = {'level': 6}
+            # level is the lzma preset; check is the integrity check of the xz container,
+            # as in numcodecs.lzma: -1 (default, CRC64), 0 (none), 1 (CRC32), 4 (CRC64), 10 (SHA256)
+            default_opts = {'level': 6, 'check': -1}
         elif compression == 'lz4':
             # level is the lz4 acceleration (1 == default, higher == faster)
             default_opts = {'level': 1}

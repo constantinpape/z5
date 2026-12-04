@@ -1474,6 +1474,31 @@ class TestZarrV3Numcodecs(unittest.TestCase):
             self.assertEqual(stored['name'], 'numcodecs.' + codec)
             self._check_chunk(codec, name, self._write(name))
 
+    def test_create_xz_check(self):
+        # the lzma check can be set on creation; it is written to zarr.json (except the
+        # default, -1) and recorded in the xz stream header (byte 7 of the stream flags)
+        self._require('lzma')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)
+            for check in (-1, 0, 1, 4, 10):
+                name = 'xz_%i' % check
+                ds = self.root.create_dataset(name, shape=self.shape, chunks=self.chunks,
+                                              dtype='int32', compression='xz', check=check)
+                with open(self._meta_path(name)) as f:
+                    config = json.load(f)['codecs'][1]['configuration']
+                self.assertEqual(config.get('check'), None if check == -1 else check)
+                self.assertEqual(ds.compression_opts.get('check'), None if check == -1 else check)
+                data = self._write(name)
+                self.assertEqual(self._chunk(name)[7], 4 if check == -1 else check)
+                self._check_chunk('lzma', name, data)
+
+            # invalid checks are refused before anything is written
+            for check in (2, 11, -2):
+                with self.assertRaises(RuntimeError, msg=str(check)):
+                    self.root.create_dataset('xz_bad', shape=self.shape, chunks=self.chunks,
+                                             dtype='int32', compression='xz', check=check)
+                self.assertNotIn('xz_bad', self.root)
+
     def test_non_spec_codec_warning(self):
         # creating a zarr v3 dataset with a numcodecs.* compressor warns, with the caller's
         # location; the core codecs, other formats and require_dataset on an existing dataset don't
