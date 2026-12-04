@@ -1,3 +1,4 @@
+#include <fstream>
 #include <random>
 #include "gtest/gtest.h"
 
@@ -152,7 +153,9 @@ namespace z5 {
         DatasetMetadata meta;
         filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
         ASSERT_EQ(meta.zarrFormat, 3);
+        #ifdef WITH_ZLIB
         ASSERT_EQ(meta.compressor, types::zlib);
+        #endif
         ASSERT_EQ(meta.fillValue, 7);
         ASSERT_EQ(meta.chunkKeyEncoding, "v2");
         ASSERT_EQ(meta.shardShape, types::ShapeType({20, 20, 20}));
@@ -226,6 +229,129 @@ namespace z5 {
                                    types::ShapeType({10, 10, 10}),
                                    bad), std::runtime_error);
     }
+
+
+    #ifdef WITH_ZLIB
+    TEST_F(FactoryTest, CreateDatasetV3ZlibFraming) {
+        // zarr v3: "gzip" must write gzip-framed chunks under the core gzip codec,
+        // "zlib" zlib-framed chunks under numcodecs.zlib
+        fs::path p = tmp / "f.zr";
+        z5::filesystem::handle::File file(p);
+        z5::createFile(file, true, 3);
+
+        const std::vector<std::pair<std::string, std::string>> cases{
+            {"gzip", "gzip"}, {"zlib", "numcodecs.zlib"}};
+        for(const auto & c : cases) {
+            DatasetOptions options;
+            options.compressor = c.first;
+            options.zarrFormat = 3;
+            auto ds = createDataset(file, c.first, "int32",
+                                    types::ShapeType({100, 100, 100}),
+                                    types::ShapeType({10, 10, 10}),
+                                    options);
+            checkDataset<int32_t>(ds);
+            // the name the dataset was created with
+            std::string name;
+            ds->getCompressor(name);
+            ASSERT_EQ(name, c.first);
+
+            DatasetMetadata meta;
+            filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
+            nlohmann::json j;
+            meta.toJson(j);
+            ASSERT_EQ(j["codecs"][1]["name"], c.second);
+
+            // gzip streams start with 1f 8b, zlib streams with 78
+            std::vector<char> raw;
+            ds->readRawChunk(types::ShapeType({0, 0, 0}), raw);
+            ASSERT_GE(raw.size(), 2u);
+            if(c.first == "gzip") {
+                ASSERT_EQ(static_cast<unsigned char>(raw[0]), 0x1fu);
+                ASSERT_EQ(static_cast<unsigned char>(raw[1]), 0x8bu);
+            } else {
+                ASSERT_EQ(static_cast<unsigned char>(raw[0]), 0x78u);
+            }
+        }
+    }
+    #endif
+
+
+    #ifdef WITH_LZ4
+    TEST_F(FactoryTest, CreateDatasetV3Lz4DefaultAcceleration) {
+        // zarr v3 lz4 without options gets the numcodecs default acceleration (1),
+        // the same as z5py; an explicit level is kept
+        fs::path p = tmp / "f.zr";
+        z5::filesystem::handle::File file(p);
+        z5::createFile(file, true, 3);
+
+        const std::vector<std::pair<std::string, int>> cases{{"default", 1}, {"explicit", 4}};
+        for(const auto & c : cases) {
+            DatasetOptions options;
+            options.compressor = "lz4";
+            options.zarrFormat = 3;
+            if(c.first == "explicit") {
+                options.compressionOptions["level"] = c.second;
+            }
+            auto ds = createDataset(file, c.first, "int32",
+                                    types::ShapeType({100, 100, 100}),
+                                    types::ShapeType({10, 10, 10}),
+                                    options);
+            checkDataset<int32_t>(ds);
+
+            DatasetMetadata meta;
+            filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
+            nlohmann::json j;
+            meta.toJson(j);
+            ASSERT_EQ(j["codecs"][1]["name"], "numcodecs.lz4");
+            ASSERT_EQ(j["codecs"][1]["configuration"]["acceleration"], c.second);
+        }
+    }
+    #endif
+
+
+    #ifdef WITH_XZ
+    TEST_F(FactoryTest, CreateDatasetXzCheck) {
+        // the xz check is validated on creation, before any metadata is written
+        fs::path p = tmp / "f.zr";
+        z5::filesystem::handle::File file(p);
+        z5::createFile(file, true, 3);
+
+        for(const int check : {-1, 0, 1, 4, 10}) {
+            DatasetOptions options;
+            options.compressor = "xz";
+            options.zarrFormat = 3;
+            options.compressionOptions["check"] = check;
+            const std::string name = "xz" + std::to_string(check);
+            auto ds = createDataset(file, name, "int32",
+                                    types::ShapeType({100, 100, 100}),
+                                    types::ShapeType({10, 10, 10}),
+                                    options);
+            checkDataset<int32_t>(ds);
+
+            // as stored (reading the metadata resolves the default check to CRC64)
+            nlohmann::json j;
+            std::ifstream(p / name / "zarr.json") >> j;
+            const auto & config = j["codecs"][1]["configuration"];
+            if(check == -1) {
+                ASSERT_FALSE(config.contains("check"));
+            } else {
+                ASSERT_EQ(config["check"], check);
+            }
+        }
+
+        for(const int check : {2, 11, -2}) {
+            DatasetOptions options;
+            options.compressor = "xz";
+            options.zarrFormat = 3;
+            options.compressionOptions["check"] = check;
+            ASSERT_THROW(createDataset(file, "bad", "int32",
+                                       types::ShapeType({100, 100, 100}),
+                                       types::ShapeType({10, 10, 10}),
+                                       options), std::runtime_error);
+            ASSERT_FALSE(fs::exists(p / "bad"));
+        }
+    }
+    #endif
 
 
     TEST_F(FactoryTest, CreateAllDtypes) {

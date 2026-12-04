@@ -156,6 +156,7 @@ namespace z5 {
 
         // compression options and fill value
         virtual types::Compressor getCompressor() const = 0;
+        // the compressor name to create the dataset with (types::compressorName)
         virtual void getCompressor(std::string &) const = 0;
         virtual void getFillValue(void *) const = 0;
         virtual void getCompressionOptions(types::CompressionOptions &) const = 0;

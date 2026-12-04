@@ -23,6 +23,11 @@ Support for the following compression codecs:
 - [LZ4](https://github.com/lz4/lz4)
 - [Zstandard](https://github.com/facebook/zstd)
 
+In zarr v3, gzip, zstd and blosc are core codecs. zlib, bzip2, xz and lz4 are stored as
+zarr-python's `numcodecs.zlib` / `.bz2` / `.lzma` / `.lz4` codecs: these are not part of the zarr v3
+spec and other implementations (e.g. tensorstore) may refuse them. z5py emits a
+`z5py.NonPortableCodecWarning` when it creates such a dataset.
+
 ## Installation
 
 ### Conda
