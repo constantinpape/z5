@@ -139,7 +139,9 @@ namespace generic {
 
         inline types::Compressor getCompressor() const {return Mixin::compressor_->type();}
         inline void getCompressor(std::string & compressor) const {
-            compressor = types::Compressors::compressorToZarr()[getCompressor()];
+            types::CompressionOptions opts;
+            Mixin::compressor_->getOptions(opts);
+            compressor = types::compressorName(getCompressor(), opts, true);
         }
         inline void getCompressionOptions(types::CompressionOptions & opts) const {
             Mixin::compressor_->getOptions(opts);

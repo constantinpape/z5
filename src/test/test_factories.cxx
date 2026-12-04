@@ -249,6 +249,10 @@ namespace z5 {
                                     types::ShapeType({10, 10, 10}),
                                     options);
             checkDataset<int32_t>(ds);
+            // the name the dataset was created with
+            std::string name;
+            ds->getCompressor(name);
+            ASSERT_EQ(name, c.first);
 
             DatasetMetadata meta;
             filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);

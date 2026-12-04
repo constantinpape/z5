@@ -428,6 +428,29 @@ namespace types {
         }
     }
 
+    // The name a compressor is created with (a key of Compressors::stringToCompressor),
+    // so that a dataset can be re-created from its compressor name and options.
+    // These are also the z5py names, which differ from the zarr v2 ids ("bz2") and
+    // the zarr v3 codec names. zlib is "zlib" if zarr chunks are zlib-framed
+    // (useZlib) and "gzip" otherwise; n5 is always gzip-framed.
+    inline std::string compressorName(const Compressor compressor,
+                                      const CompressionOptions & options,
+                                      const bool isZarr) {
+        #ifdef WITH_ZLIB
+        if(compressor == zlib) {
+            const auto useZlib = options.find("useZlib");
+            const bool isZlib = isZarr && useZlib != options.end() && std::get<bool>(useZlib->second);
+            return isZlib ? "zlib" : "gzip";
+        }
+        #endif
+        for(const auto & [name, c] : Compressors::stringToCompressor()) {
+            if(c == compressor) {
+                return name;
+            }
+        }
+        throw std::runtime_error("z5: unknown compressor");
+    }
+
     //
     // zarr v3 codec (de)serialization
     //

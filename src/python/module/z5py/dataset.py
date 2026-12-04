@@ -508,6 +508,10 @@ class Dataset:
     @property
     def compression(self):
         """ Name of the compression library (codec) used by this dataset.
+
+        This is the name ``create_dataset`` accepts (e.g. ``'bzip2'``, not the zarr v2 id
+        ``'bz2'``; ``'gzip'`` or ``'zlib'`` depending on the framing), so passing it as
+        ``compression`` creates a dataset with the same codec.
         """
         return self._impl.compressor
 
@@ -516,8 +520,8 @@ class Dataset:
         """ Compression library options of this dataset.
         """
         copts = self._impl.compression_options
-        # decode to json
-        copts = json.loads(copts)
+        # decode to json ('raw' has no options and serializes them as null)
+        copts = json.loads(copts) or {}
         # 'useZlib' is an internal option: it is derived from the compression
         # name ('zlib' vs 'gzip'), so it must not show up in the user-facing
         # options (which can be passed back to create_dataset)

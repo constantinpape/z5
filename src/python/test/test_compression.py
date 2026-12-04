@@ -1,4 +1,7 @@
+import json
+import os
 import unittest
+import warnings
 from shutil import rmtree
 from abc import ABC
 
@@ -64,6 +67,40 @@ class CompressionTestMixin(ABC):
                                  'failed for compression %s, dtype %s, format %s' % (compression,
                                                                                      dtype,
                                                                                      self.data_format))
+
+    def test_compression_name(self):
+        # ds.compression is the name the dataset was created with, also after re-opening,
+        # and re-creating from it gives the same codec and metadata
+        from z5py.dataset import Dataset
+        f = self.root_file
+        if self.data_format == 'n5':
+            compressions = Dataset.compressors_n5
+        elif self.data_format == 'zarr_v3':
+            compressions = Dataset.compressors_zarr_v3
+        else:
+            compressions = Dataset.compressors_zarr
+        meta_name = {'n5': 'attributes.json', 'zarr': '.zarray', 'zarr_v3': 'zarr.json'}[self.data_format]
+
+        def _meta(name):
+            with open(os.path.join(self.path, name, meta_name)) as fh:
+                return json.load(fh)
+
+        with warnings.catch_warnings():
+            # the zarr v3 numcodecs.* compressors warn on creation
+            warnings.simplefilter('ignore')
+            for compression in compressions:
+                ds = f.create_dataset(compression, shape=self.shape, chunks=self.chunks,
+                                      dtype='int32', compression=compression)
+                # zarr v2 'gzip' creates zlib-framed chunks (compressor id "zlib")
+                expected = 'zlib' if self.data_format == 'zarr' and compression == 'gzip' else compression
+                self.assertEqual(ds.compression, expected)
+                ds = open_root_file(self.path, self.data_format, mode='r')[compression]
+                self.assertEqual(ds.compression, expected)
+
+                copy = f.create_dataset(compression + '_copy', shape=self.shape, chunks=self.chunks,
+                                        dtype='int32', compression=ds.compression)
+                self.assertEqual(copy.compression, expected)
+                self.assertEqual(_meta(compression + '_copy'), _meta(compression), msg=compression)
 
     def dtype_min_max(self, dt):
         dtype = np.dtype(dt)
