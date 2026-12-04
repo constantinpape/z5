@@ -818,8 +818,9 @@ class TestInteropZarrPyV3Numcodecs(unittest.TestCase):
         for compression in ("zlib", "bzip2", "xz", "lz4"):
             if compression not in Dataset.compressors_zarr_v3:
                 continue
-            ds = f.create_dataset(compression, shape=self.shape, chunks=self.chunks,
-                                  dtype="int32", compression=compression)
+            with self.assertWarns(z5py.NonPortableCodecWarning):
+                ds = f.create_dataset(compression, shape=self.shape, chunks=self.chunks,
+                                      dtype="int32", compression=compression)
             data = np.random.randint(0, 1000, size=self.shape).astype("int32")
             ds[:] = data
             out = zarr.open_array(store=self.path, path=compression, mode="r")[:]

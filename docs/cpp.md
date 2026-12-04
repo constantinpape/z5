@@ -81,5 +81,9 @@ int main() {
   row-major (z, y, x). This is handled internally, but n5 metadata (shape, chunk
   shape, chunk ids) is stored reversed relative to z5's in-memory order.
 - The zarr format support here is little-endian and C-order only.
+- In zarr v3, only the `"gzip"`, `"zstd"` and `"blosc"` compressors are core
+  codecs. `"zlib"`, `"bzip2"`, `"xz"` and `"lz4"` are written as zarr-python's
+  `numcodecs.*` codecs, which are not in the zarr v3 spec: other implementations
+  may not read these datasets. (z5py warns about this; the C++ API does not.)
 - There is no thread / process synchronization: writing to the same chunk
   concurrently is undefined behavior.

@@ -15,6 +15,7 @@ import json
 import lzma
 import os
 import unittest
+import warnings
 import zlib
 from shutil import rmtree
 
@@ -1465,12 +1466,44 @@ class TestZarrV3Numcodecs(unittest.TestCase):
             if codec not in _available_numcodecs():
                 continue
             name = 'created_' + z5_name
-            self.root.create_dataset(name, shape=self.shape, chunks=self.chunks,
-                                     dtype='int32', compression=z5_name)
+            with self.assertWarns(z5py.NonPortableCodecWarning):
+                self.root.create_dataset(name, shape=self.shape, chunks=self.chunks,
+                                         dtype='int32', compression=z5_name)
             with open(self._meta_path(name)) as f:
                 stored = json.load(f)['codecs'][1]
             self.assertEqual(stored['name'], 'numcodecs.' + codec)
             self._check_chunk(codec, name, self._write(name))
+
+    def test_non_spec_codec_warning(self):
+        # creating a zarr v3 dataset with a numcodecs.* compressor warns, with the caller's
+        # location; the core codecs, other formats and require_dataset on an existing dataset don't
+        from z5py.dataset import Dataset
+        for compression in Dataset.compressors_zarr_v3:
+            kwargs = dict(shape=self.shape, chunks=self.chunks, dtype='int32', compression=compression)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                self.root.create_dataset('w_' + compression, **kwargs)
+                self.root.require_dataset('w_' + compression, **kwargs)
+                self.root.require_dataset('r_' + compression, **kwargs)
+            caught = [w for w in caught if issubclass(w.category, z5py.NonPortableCodecWarning)]
+            if compression in ('zlib', 'bzip2', 'xz', 'lz4'):
+                self.assertEqual(len(caught), 2, msg=compression)
+                for w in caught:
+                    self.assertIn(compression, str(w.message))
+                    self.assertEqual(w.filename, __file__)
+            else:
+                self.assertEqual(caught, [], msg=compression)
+
+        v2_path = 'test_v3_numcodecs_v2.zr'
+        v2 = z5py.File(v2_path, mode='w', use_zarr_format=True)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', z5py.NonPortableCodecWarning)
+                for compression in Dataset.compressors_zarr:
+                    v2.create_dataset(compression, shape=self.shape, chunks=self.chunks,
+                                      dtype='int32', compression=compression)
+        finally:
+            rmtree(v2_path)
 
     def test_create_gzip_is_core(self):
         self._require('gzip')

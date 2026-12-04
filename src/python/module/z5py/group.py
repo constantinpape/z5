@@ -227,6 +227,10 @@ class Group(Mapping):
                 a suitable default value for the number of dimensions will be used (default: None).
             compression (str): name of the compression library used to compress chunks.
                 If no compression is given, the default for the current format is used (default: None).
+                For zarr v3, ``'gzip'``, ``'zstd'`` and ``'blosc'`` are core codecs, while
+                ``'zlib'``, ``'bzip2'``, ``'xz'`` and ``'lz4'`` are stored as the zarr-python
+                ``numcodecs.*`` codecs: these are not in the zarr v3 spec, other implementations
+                may not read them, and creating such a dataset emits a ``NonPortableCodecWarning``.
             fillvalue (float): fillvalue for empty chunks (only zarr) (default: 0).
             n_threads (int): number of threads used for chunk I/O (default: 1).
             shards (tuple): shard shape, a multiple of ``chunks``; enables the

@@ -9,6 +9,9 @@ methods. Datasets are not created directly; use
 """
 import numbers
 import json
+import os
+import sys
+import warnings
 
 import numpy as np
 
@@ -45,8 +48,36 @@ COMPRESSORS_ZARR = ('raw', 'blosc', 'zlib', 'bzip2', 'gzip', 'zstd')
 COMPRESSORS_N5 = ('raw', 'blosc', 'gzip', 'bzip2', 'xz', 'lz4', 'zstd')
 # zarr v3 codecs ('raw' == the v3 'bytes' codec). 'raw', 'gzip', 'blosc' and
 # 'zstd' are core codecs; 'zlib', 'bzip2', 'xz' and 'lz4' are written as the
-# zarr-python extension codecs numcodecs.zlib / .bz2 / .lzma / .lz4.
+# zarr-python extension codecs numcodecs.zlib / .bz2 / .lzma / .lz4. Those names
+# are not part of the zarr v3 spec and other implementations may refuse them
+# (e.g. tensorstore), so creating a dataset with one emits a NonPortableCodecWarning.
 COMPRESSORS_ZARR_V3 = ('raw', 'gzip', 'blosc', 'zstd', 'zlib', 'bzip2', 'xz', 'lz4')
+# zarr v3 compressors that are written under a numcodecs.* name
+COMPRESSORS_ZARR_V3_NON_SPEC = ('zlib', 'bzip2', 'xz', 'lz4')
+
+
+class NonPortableCodecWarning(UserWarning):
+    """A zarr v3 dataset was created with a codec that is not in the zarr v3 spec.
+
+    The ``zlib``, ``bzip2``, ``xz`` and ``lz4`` compressors are stored as the
+    zarr-python extension codecs ``numcodecs.zlib`` / ``.bz2`` / ``.lzma`` /
+    ``.lz4``. z5py and zarr-python read them, but other zarr v3 implementations
+    may refuse to open the dataset. Silence the warning with
+    ``warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)``.
+    """
+
+
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _caller_stacklevel():
+    """The ``warnings.warn`` stacklevel, seen from the calling function, of its first caller outside z5py."""
+    level = 1
+    frame = sys._getframe(1)
+    while frame is not None and os.path.dirname(os.path.abspath(frame.f_code.co_filename)) == _PACKAGE_DIR:
+        frame = frame.f_back
+        level += 1
+    return level
 
 
 class Dataset:
@@ -339,6 +370,12 @@ class Dataset:
                 compression = cls.zarr_v3_default_compressor
             if compression not in cls.compressors_zarr_v3:
                 raise ValueError("Compression filter \"%s\" is unavailable for zarr v3" % compression)
+            if compression in COMPRESSORS_ZARR_V3_NON_SPEC:
+                warnings.warn("Compression '%s' is not a zarr v3 core codec: dataset '%s' is stored with a "
+                              "numcodecs.* codec that is not fully on spec, so it is not fully portable "
+                              "(zarr-python reads it, other zarr v3 implementations may not)."
+                              % (compression, name), NonPortableCodecWarning,
+                              stacklevel=_caller_stacklevel())
             copts = json.dumps(cls._to_zarr_v3_compression_options(compression, compression_options))
             # the chunk key separator is determined by the chunk key encoding
             separator = '.' if chunk_key_encoding == 'v2' else '/'

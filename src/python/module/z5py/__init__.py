@@ -34,12 +34,12 @@ performance comparison against zarr-python and tensorstore.
 __docformat__ = "google"
 
 from .file import File, N5File, ZarrFile, S3File
-from .dataset import Dataset
+from .dataset import Dataset, NonPortableCodecWarning
 from .group import Group
 from .attribute_manager import set_json_encoder, set_json_decoder
 
 __all__ = ['File', 'N5File', 'ZarrFile', 'S3File', 'Dataset', 'Group',
-           'set_json_encoder', 'set_json_decoder']
+           'NonPortableCodecWarning', 'set_json_encoder', 'set_json_decoder']
 
 # Version is single-sourced from include/z5/z5.hxx. CMake generates _version.py
 # from those macros at build time (see src/python/_version.py.in), covering the
