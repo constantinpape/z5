@@ -7,6 +7,7 @@ encoding. n5 has no place for such a chunk, so z5 refuses 0-d n5 datasets.
 import json
 import os
 import unittest
+import warnings
 from shutil import rmtree
 
 import numpy as np
@@ -36,7 +37,10 @@ class ZeroDimMixin:
     def _create(self, key='data', dtype='int32', **kwargs):
         kwargs.setdefault('compression', 'raw')
         kwargs.update(self._kwargs())
-        return self.root.create_dataset(key, shape=(), dtype=dtype, **kwargs)
+        with warnings.catch_warnings():
+            # the tests cover every codec, including the zarr v3 numcodecs.* ones
+            warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)
+            return self.root.create_dataset(key, shape=(), dtype=dtype, **kwargs)
 
     def _stored(self, key='data'):
         return sorted(name for name in os.listdir(os.path.join(self.path, key))
