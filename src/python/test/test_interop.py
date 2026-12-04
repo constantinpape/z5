@@ -20,6 +20,7 @@ additionally gated on v3 sharding (which implies the crc32c shard index).
 import json
 import os
 import unittest
+import warnings
 from abc import ABC
 from shutil import rmtree
 
@@ -1054,7 +1055,10 @@ class TestInteropZarrPyStrings(unittest.TestCase):
             layouts["crc32c"] = {"compression": "gzip", "crc32c": True}
             layouts["v2_keys"] = {"compression": "raw", "chunk_key_encoding": "v2"}
         for name, kwargs in layouts.items():
-            ds = f.create_dataset(name, shape=self.data.shape, chunks=(2, 2), dtype=str, **kwargs)
+            with warnings.catch_warnings():
+                # every codec, including the zarr v3 numcodecs.* ones
+                warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)
+                ds = f.create_dataset(name, shape=self.data.shape, chunks=(2, 2), dtype=str, **kwargs)
             ds[:, 1:] = self.data[:, 1:]
             expected = self.data.copy()
             expected[:, 0] = ds.fillvalue

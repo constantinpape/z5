@@ -14,6 +14,7 @@ import lzma
 import os
 import struct
 import unittest
+import warnings
 import zlib
 from shutil import rmtree
 
@@ -211,7 +212,10 @@ class StringArrayMixin:
     def _create(self, key='data', shape=DATA.shape, **kwargs):
         kwargs.setdefault('compression', 'raw')
         f = z5py.File(self.path, mode='a')
-        return f.create_dataset(key, shape=shape, chunks=CHUNKS[:len(shape)], dtype=str, **kwargs)
+        with warnings.catch_warnings():
+            # the tests cover every codec, including the zarr v3 numcodecs.* ones
+            warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)
+            return f.create_dataset(key, shape=shape, chunks=CHUNKS[:len(shape)], dtype=str, **kwargs)
 
     def _stored_chunks(self, key):
         found = {}
