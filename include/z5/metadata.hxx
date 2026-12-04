@@ -643,6 +643,14 @@ namespace z5 {
             internalCompressionOptions["useZlib"] = compressor == "zlib";
         }
         #endif
+        // zarr v3 stores the lz4 level as the numcodecs.lz4 acceleration, whose
+        // default is 1 (the generic lz4 default, 6, is an n5 / zarr v2 level)
+        #ifdef WITH_LZ4
+        if(createAsZarr && zarrFormat == 3 && internalCompressor == types::lz4 &&
+           internalCompressionOptions.find("level") == internalCompressionOptions.end()) {
+            internalCompressionOptions["level"] = 1;
+        }
+        #endif
         types::defaultCompressionOptions(internalCompressor, internalCompressionOptions, createAsZarr);
 
         // sharding is only valid for zarr v3, and the shard shape must be a

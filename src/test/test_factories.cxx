@@ -275,6 +275,39 @@ namespace z5 {
     #endif
 
 
+    #ifdef WITH_LZ4
+    TEST_F(FactoryTest, CreateDatasetV3Lz4DefaultAcceleration) {
+        // zarr v3 lz4 without options gets the numcodecs default acceleration (1),
+        // the same as z5py; an explicit level is kept
+        fs::path p = tmp / "f.zr";
+        z5::filesystem::handle::File file(p);
+        z5::createFile(file, true, 3);
+
+        const std::vector<std::pair<std::string, int>> cases{{"default", 1}, {"explicit", 4}};
+        for(const auto & c : cases) {
+            DatasetOptions options;
+            options.compressor = "lz4";
+            options.zarrFormat = 3;
+            if(c.first == "explicit") {
+                options.compressionOptions["level"] = c.second;
+            }
+            auto ds = createDataset(file, c.first, "int32",
+                                    types::ShapeType({100, 100, 100}),
+                                    types::ShapeType({10, 10, 10}),
+                                    options);
+            checkDataset<int32_t>(ds);
+
+            DatasetMetadata meta;
+            filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
+            nlohmann::json j;
+            meta.toJson(j);
+            ASSERT_EQ(j["codecs"][1]["name"], "numcodecs.lz4");
+            ASSERT_EQ(j["codecs"][1]["configuration"]["acceleration"], c.second);
+        }
+    }
+    #endif
+
+
     TEST_F(FactoryTest, CreateAllDtypes) {
         std::vector<std::string> dtypes({
             "int8", "int16", "int32", "int64",
