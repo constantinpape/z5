@@ -152,7 +152,9 @@ namespace z5 {
         DatasetMetadata meta;
         filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
         ASSERT_EQ(meta.zarrFormat, 3);
+        #ifdef WITH_ZLIB
         ASSERT_EQ(meta.compressor, types::zlib);
+        #endif
         ASSERT_EQ(meta.fillValue, 7);
         ASSERT_EQ(meta.chunkKeyEncoding, "v2");
         ASSERT_EQ(meta.shardShape, types::ShapeType({20, 20, 20}));
@@ -228,6 +230,7 @@ namespace z5 {
     }
 
 
+    #ifdef WITH_ZLIB
     TEST_F(FactoryTest, CreateDatasetV3ZlibFraming) {
         // zarr v3: "gzip" must write gzip-framed chunks under the core gzip codec,
         // "zlib" zlib-framed chunks under numcodecs.zlib
@@ -265,6 +268,7 @@ namespace z5 {
             }
         }
     }
+    #endif
 
 
     TEST_F(FactoryTest, CreateAllDtypes) {
