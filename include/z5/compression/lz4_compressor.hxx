@@ -53,7 +53,7 @@ namespace compression {
         }
 
         void decompress(const char * dataIn, std::size_t nBytesIn, T * dataOut, std::size_t sizeOut) const {
-            std::size_t capacity = sizeOut * sizeof(T);
+            const std::size_t capacity = sizeOut * sizeof(T);
             if(sizeHeader_) {
                 // numcodecs framing: the uncompressed size as uint32 LE, then the block
                 if(nBytesIn < 4) {
@@ -62,10 +62,12 @@ namespace compression {
                 const unsigned char * p = reinterpret_cast<const unsigned char *>(dataIn);
                 const std::size_t stored = std::size_t(p[0]) | (std::size_t(p[1]) << 8) |
                                            (std::size_t(p[2]) << 16) | (std::size_t(p[3]) << 24);
-                if(stored > capacity) {
-                    throw std::runtime_error("Exception during lz4 decompression: chunk is larger than expected");
+                // zarr v3 chunks always have the full chunk size
+                if(stored != capacity) {
+                    throw std::runtime_error("Exception during lz4 decompression: the chunk holds " +
+                                             std::to_string(stored) + " bytes, expected " +
+                                             std::to_string(capacity));
                 }
-                capacity = stored;
                 dataIn += 4;
                 nBytesIn -= 4;
             }
@@ -74,6 +76,12 @@ namespace compression {
             if(compressed <= 0) {
                 std::string err = "Exception during lz4 decompression: (" + std::to_string(compressed)  + ")";
     		    throw std::runtime_error(err);
+            }
+            // a shorter block would leave the rest of the output with its previous content
+            if(static_cast<std::size_t>(compressed) != capacity) {
+                throw std::runtime_error("Exception during lz4 decompression: decoded " +
+                                         std::to_string(compressed) + " bytes, expected " +
+                                         std::to_string(capacity));
             }
 		}
 
