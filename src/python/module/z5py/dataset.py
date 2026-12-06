@@ -9,6 +9,9 @@ methods. Datasets are not created directly; use
 """
 import numbers
 import json
+import os
+import sys
+import warnings
 
 import numpy as np
 
@@ -43,8 +46,38 @@ def _unpickle_dataset(file_obj, name, n_threads):
 # COMPRESSORS_ZARR = ('raw', 'blosc', 'zlib', 'bzip2', 'gzip', 'lz4')
 COMPRESSORS_ZARR = ('raw', 'blosc', 'zlib', 'bzip2', 'gzip', 'zstd')
 COMPRESSORS_N5 = ('raw', 'blosc', 'gzip', 'bzip2', 'xz', 'lz4', 'zstd')
-# zarr v3 core codecs ('raw' == the v3 'bytes' codec)
-COMPRESSORS_ZARR_V3 = ('raw', 'gzip', 'blosc', 'zstd')
+# zarr v3 codecs ('raw' == the v3 'bytes' codec). 'raw', 'gzip', 'blosc' and
+# 'zstd' are core codecs; 'zlib', 'bzip2', 'xz' and 'lz4' are written as the
+# zarr-python extension codecs numcodecs.zlib / .bz2 / .lzma / .lz4. Those names
+# are not part of the zarr v3 spec and other implementations may refuse them
+# (e.g. tensorstore), so creating a dataset with one emits a NonPortableCodecWarning.
+COMPRESSORS_ZARR_V3 = ('raw', 'gzip', 'blosc', 'zstd', 'zlib', 'bzip2', 'xz', 'lz4')
+# zarr v3 compressors that are written under a numcodecs.* name
+COMPRESSORS_ZARR_V3_NON_SPEC = ('zlib', 'bzip2', 'xz', 'lz4')
+
+
+class NonPortableCodecWarning(UserWarning):
+    """A zarr v3 dataset was created with a codec that is not in the zarr v3 spec.
+
+    The ``zlib``, ``bzip2``, ``xz`` and ``lz4`` compressors are stored as the
+    zarr-python extension codecs ``numcodecs.zlib`` / ``.bz2`` / ``.lzma`` /
+    ``.lz4``. z5py and zarr-python read them, but other zarr v3 implementations
+    may refuse to open the dataset. Silence the warning with
+    ``warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)``.
+    """
+
+
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _caller_stacklevel():
+    """The ``warnings.warn`` stacklevel, seen from the calling function, of its first caller outside z5py."""
+    level = 1
+    frame = sys._getframe(1)
+    while frame is not None and os.path.dirname(os.path.abspath(frame.f_code.co_filename)) == _PACKAGE_DIR:
+        frame = frame.f_back
+        level += 1
+    return level
 
 
 class Dataset:
@@ -149,6 +182,17 @@ class Dataset:
             default_opts = {'level': 5, 'useZlib': False}
         elif compression == 'zstd':
             default_opts = {'level': 3, 'checksum': False}
+        elif compression == 'zlib':
+            default_opts = {'level': 5, 'useZlib': True}
+        elif compression == 'bzip2':
+            default_opts = {'level': 5}
+        elif compression == 'xz':
+            # level is the lzma preset; check is the integrity check of the xz container,
+            # as in numcodecs.lzma: -1 (default, CRC64), 0 (none), 1 (CRC32), 4 (CRC64), 10 (SHA256)
+            default_opts = {'level': 6, 'check': -1}
+        elif compression == 'lz4':
+            # level is the lz4 acceleration (1 == default, higher == faster)
+            default_opts = {'level': 1}
         elif compression == 'raw':
             default_opts = {}
         else:
@@ -327,6 +371,12 @@ class Dataset:
                 compression = cls.zarr_v3_default_compressor
             if compression not in cls.compressors_zarr_v3:
                 raise ValueError("Compression filter \"%s\" is unavailable for zarr v3" % compression)
+            if compression in COMPRESSORS_ZARR_V3_NON_SPEC:
+                warnings.warn("Compression '%s' is not a zarr v3 core codec: dataset '%s' is stored with a "
+                              "numcodecs.* codec that is not fully on spec, so it is not fully portable "
+                              "(zarr-python reads it, other zarr v3 implementations may not)."
+                              % (compression, name), NonPortableCodecWarning,
+                              stacklevel=_caller_stacklevel())
             copts = json.dumps(cls._to_zarr_v3_compression_options(compression, compression_options))
             # the chunk key separator is determined by the chunk key encoding
             separator = '.' if chunk_key_encoding == 'v2' else '/'
@@ -459,6 +509,10 @@ class Dataset:
     @property
     def compression(self):
         """ Name of the compression library (codec) used by this dataset.
+
+        This is the name ``create_dataset`` accepts (e.g. ``'bzip2'``, not the zarr v2 id
+        ``'bz2'``; ``'gzip'`` or ``'zlib'`` depending on the framing), so passing it as
+        ``compression`` creates a dataset with the same codec.
         """
         return self._impl.compressor
 
@@ -467,8 +521,8 @@ class Dataset:
         """ Compression library options of this dataset.
         """
         copts = self._impl.compression_options
-        # decode to json
-        copts = json.loads(copts)
+        # decode to json ('raw' has no options and serializes them as null)
+        copts = json.loads(copts) or {}
         # 'useZlib' is an internal option: it is derived from the compression
         # name ('zlib' vs 'gzip'), so it must not show up in the user-facing
         # options (which can be passed back to create_dataset)

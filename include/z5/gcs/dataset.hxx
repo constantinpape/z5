@@ -77,8 +77,9 @@ namespace gcs {
         // compression options
         inline types::Compressor getCompressor() const {return Mixin::compressor_->type();}
         inline void getCompressor(std::string & compressor) const {
-            auto compressorType = getCompressor();
-            compressor = isZarr_ ? types::Compressors::compressorToZarr()[compressorType] : types::Compressors::compressorToN5()[compressorType];
+            types::CompressionOptions opts;
+            Mixin::compressor_->getOptions(opts);
+            compressor = types::compressorName(getCompressor(), opts, isZarr_);
         }
         inline void getCompressionOptions(types::CompressionOptions & opts) const {
             Mixin::compressor_->getOptions(opts);
