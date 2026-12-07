@@ -138,10 +138,43 @@ class FillValueMixin:
         self.assertIsInstance(fill, int)
 
     def test_creation_refused(self):
+        # numpy scalars of another dtype are checked by value, not cast (numpy would
+        # make np.int64(300) 44 as int8)
         for dtype, fv in [('int32', np.nan), ('int64', np.inf), ('int8', 300),
-                          ('uint8', -1), ('uint64', 2**64), ('int16', 'a')]:
+                          ('uint8', -1), ('uint64', 2**64), ('int16', 'a'),
+                          ('int8', np.int64(300)), ('uint8', np.int16(-1)), ('int16', np.uint64(2**64 - 1)),
+                          ('int32', np.float32(np.nan)), ('int64', -2**63 - 1), ('int64', 2**70),
+                          ('float64', 10**400), ('float32', [1., 2.]), ('int8', np.array([1]))]:
             with self.assertRaises(ValueError, msg='%s %r' % (dtype, fv)):
                 self._create('data', dtype, fv)
+            self.assertNotIn('data', self.root)
+
+    def test_creation_numpy_scalars(self):
+        # numpy scalars of another dtype keep their exact value when it fits
+        for i, (dtype, fv, expected) in enumerate([('uint64', np.uint64(2**64 - 1), 2**64 - 1),
+                                                   ('int64', np.int64(-2**63), -2**63),
+                                                   ('int8', np.int64(-128), -128),
+                                                   ('uint16', np.float64(7.0), 7),
+                                                   ('int32', True, 1),
+                                                   ('float32', np.float64(0.5), 0.5),
+                                                   ('float64', np.float32(0.1), float(np.float32(0.1))),
+                                                   ('float64', 2**64, 2.0**64)]):
+            key = 'np%i' % i
+            ds = self._create(key, dtype, fv)
+            self.assertEqual(self._read_meta(key)['fill_value'], expected, key)
+            self.assertEqual(ds.fillvalue, expected, key)
+            self.assertTrue((self._open(key)[:] == expected).all(), key)
+
+    def test_creation_non_integral(self):
+        # a non-integral fill value for an integer type: zarr v3 refuses it, zarr v2
+        # truncates it (as the C++ API does)
+        for fv in (2.5, np.float32(2.5)):
+            if self.zarr_format == 3:
+                with self.assertRaises(ValueError, msg=repr(fv)):
+                    self._create('data', 'int32', fv)
+            else:
+                self.assertEqual(self._create('data', 'int32', fv).fillvalue, 2)
+                rmtree(os.path.join(self.path, 'data'))
 
     def test_metadata_refused(self):
         # out of range for the type, or not a fill value at all

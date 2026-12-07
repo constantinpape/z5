@@ -3,6 +3,7 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/unique_ptr.h>
+#include <nanobind/stl/variant.h>
 
 #include "z5/factory.hxx"
 
@@ -25,25 +26,31 @@ namespace z5 {
                                    const std::vector<std::size_t> & chunk_shape,
                                    const std::string & compression,
                                    const std::string & copts,
-                                   const double fill_value,
+                                   const types::FillValue & fill_value,
                                    const std::string & dimension_separator,
                                    const int zarr_format,
                                    const std::vector<std::size_t> & shards,
                                    const std::string & chunk_key_encoding,
                                    const std::vector<std::optional<std::string>> & dimension_names,
                                    const std::vector<std::size_t> & transpose_order,
-                                   const bool crc32c,
-                                   const std::optional<uint64_t> fill_value_bits){
+                                   const bool crc32c){
                 DatasetOptions options;
                 options.compressor = compression;
                 types::jsonToCompressionType(nlohmann::json::parse(copts), options.compressionOptions);
-                // z5py passes the exact bits of the fill value as the dtype
-                if(fill_value_bits) {
-                    options.fillValue = types::fillValueFromBits(types::Datatypes::n5ToDtype().at(dtype),
-                                                                 *fill_value_bits);
-                } else {
-                    options.fillValue = fill_value;
+                // z5py passes the fill value as an exact Python int or float; whether
+                // it fits the data type is decided here, as for the C++ API
+                // (createDatasetMetadata normalizes it the same way), and an
+                // invalid one is a ValueError
+                const auto dtypeIt = types::Datatypes::n5ToDtype().find(dtype);
+                if(dtypeIt != types::Datatypes::n5ToDtype().end()) {
+                    try {
+                        types::normalizeFillValue(fill_value, dtypeIt->second,
+                                                  root.isZarr() && zarr_format == 3);
+                    } catch(const std::runtime_error & e) {
+                        throw nb::value_error(e.what());
+                    }
                 }
+                options.fillValue = fill_value;
                 options.zarrDelimiter = dimension_separator;
                 options.zarrFormat = zarr_format;
                 options.chunkKeyEncoding = chunk_key_encoding;
@@ -65,7 +72,6 @@ namespace z5 {
             nb::arg("dimension_names")=std::vector<std::optional<std::string>>(),
             nb::arg("transpose_order")=std::vector<std::size_t>(),
             nb::arg("crc32c")=false,
-            nb::arg("fill_value_bits")=nb::none(),
             nb::call_guard<nb::gil_scoped_release>());
     }
 

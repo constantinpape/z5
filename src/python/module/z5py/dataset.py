@@ -296,21 +296,37 @@ class Dataset:
                                        transpose_order=transpose_order, crc32c=crc32c)
 
     @staticmethod
-    def _fill_value_bits(fillvalue, dtype):
-        """ The fill value's bits: its bytes as ``dtype``, read as a little-endian
-        unsigned integer. Passed to the C++ layer so that 64-bit integers are
-        kept exactly (a float argument would round them).
+    def _fill_value_scalar(fillvalue, dtype):
+        """ ``fillvalue`` as an exact Python int or float, for the C++ layer.
+
+        The value is not cast to ``dtype``: numpy would wrap or truncate values
+        that don't fit (``np.int64(300)`` as int8 is 44). The C++ layer checks
+        the value against the data type instead, as it does for the C++ API.
 
         Raises:
-            ValueError: if ``fillvalue`` can't be represented in ``dtype``.
+            ValueError: if ``fillvalue`` is not a real number scalar, or is an
+                integer that no 64-bit integer type holds for an integer ``dtype``.
         """
-        try:
-            value = np.asarray(fillvalue, dtype=dtype)
-        except (ValueError, TypeError, OverflowError) as e:
-            raise ValueError("Fill value %r is not valid for data type %s: %s" % (fillvalue, dtype, e))
+        value = np.asarray(fillvalue)
         if value.ndim != 0:
             raise ValueError("Fill value %r must be a scalar" % (fillvalue,))
-        return int(value.astype(value.dtype.newbyteorder('<')).view('<u%i' % value.itemsize))
+        # numpy scalars become the exact Python int / float (np.uint64(2**64 - 1)
+        # stays an int); Python ints beyond 64 bits come back as themselves
+        item = value.item()
+        if isinstance(item, bool):
+            item = int(item)
+        if not isinstance(item, (int, float)):
+            raise ValueError("Fill value %r is not valid for data type %s: expected a number"
+                             % (fillvalue, dtype))
+        if isinstance(item, int) and not -2**63 <= item < 2**64:
+            # the binding would round it to a double; no integer type holds it
+            if dtype.kind in 'iu':
+                raise ValueError("Fill value %r is out of range for data type %s" % (fillvalue, dtype))
+            try:
+                item = float(item)
+            except OverflowError:
+                raise ValueError("Fill value %r is out of range for data type %s" % (fillvalue, dtype))
+        return item
 
     @classmethod
     def _create_dataset(cls, group, name,
@@ -364,7 +380,7 @@ class Dataset:
 
         if parsed_dtype not in cls._dtype_dict:
             raise ValueError("Invalid data type {} for dataset".format(repr(dtype)))
-        fillvalue_bits = cls._fill_value_bits(fillvalue, parsed_dtype)
+        fillvalue = cls._fill_value_scalar(fillvalue, parsed_dtype)
 
         if shards is not None and not (is_zarr and zarr_format == 3):
             raise ValueError("Sharding is only supported for zarr v3 datasets")
@@ -404,7 +420,7 @@ class Dataset:
             impl = _z5py.create_dataset(ghandle, name, cls._dtype_dict[parsed_dtype],
                                         shape, chunks, compression, copts, fillvalue,
                                         separator, 3, shards_arg, chunk_key_encoding,
-                                        names_arg, transpose_arg, bool(crc32c), fillvalue_bits)
+                                        names_arg, transpose_arg, bool(crc32c))
         else:
             # zarr v2 / n5
             # check compression / get default compression if no compression is given
@@ -426,7 +442,7 @@ class Dataset:
             copts = json.dumps(copts)
             impl = _z5py.create_dataset(ghandle, name, cls._dtype_dict[parsed_dtype],
                                         shape, chunks, compression, copts, fillvalue,
-                                        dimension_separator, fill_value_bits=fillvalue_bits)
+                                        dimension_separator)
 
         handle = ghandle.get_dataset_handle(name)
         ds = cls(impl, handle, group, group._name + '/' + name, n_threads)
