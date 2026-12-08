@@ -235,20 +235,19 @@ namespace z5 {
             // a NaN payload becomes the default NaN
             DatasetOptions payload;
             payload.zarrFormat = zarrFormat;
-            payload.fillValue = types::fillValueFromBits(types::float32, 0x7fc00001u);
+            payload.fillValue = static_cast<double>(std::bit_cast<float>(0x7fc00001u));
             auto ds3 = createDataset(file, "nan", "float32", types::ShapeType({10}),
                                      types::ShapeType({5}), payload);
             float fill3 = 0;
             ds3->getFillValue(&fill3);
             ASSERT_EQ(std::bit_cast<uint32_t>(fill3), 0x7fc00000u);
 
-            // out of range values, and bits wider than the data type, are refused
+            // out of range values are refused
             DatasetOptions bad;
             bad.zarrFormat = zarrFormat;
             bad.fillValue = int64_t(256);
             ASSERT_THROW(createDataset(file, "bad", "uint8", types::ShapeType({10}),
                                        types::ShapeType({5}), bad), std::runtime_error);
-            ASSERT_THROW(types::fillValueFromBits(types::float32, 0x100000000ull), std::runtime_error);
             bad.fillValue = std::numeric_limits<double>::quiet_NaN();
             ASSERT_THROW(createDataset(file, "bad", "int8", types::ShapeType({10}),
                                        types::ShapeType({5}), bad), std::runtime_error);

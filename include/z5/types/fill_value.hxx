@@ -118,7 +118,7 @@ namespace types {
     }
 
 
-    // a float given by its bits (from a hex fill value or z5py), as a double;
+    // a float given by its bits (from a hex fill value), as a double;
     // any NaN becomes the default quiet NaN
     inline double floatFromBits(const uint64_t bits, const Datatype dtype) {
         const double d = dtype == float32 ? std::bit_cast<float>(static_cast<uint32_t>(bits))
@@ -136,29 +136,6 @@ namespace types {
         }
         const double d = std::visit([](const auto & x) {return static_cast<double>(x);}, v);
         return std::isnan(d) ? std::numeric_limits<double>::quiet_NaN() : d;
-    }
-
-
-    // A fill value from the element's bits (the element's bytes read as a
-    // little-endian unsigned integer), e.g. as computed by numpy in z5py.
-    inline FillValue fillValueFromBits(const Datatype dtype, const uint64_t bits) {
-        using namespace fill_value_detail;
-        const std::size_t size = datatypeSize(dtype);
-        if(!isIntegerDtype(dtype) && !isFloatDtype(dtype)) {
-            throw std::runtime_error("z5: fill value bits are not supported for data type " + dtypeName(dtype));
-        }
-        if(size < 8 && (bits >> (8 * size)) != 0) {
-            invalid(std::to_string(bits), dtype, "the bits don't fit the data type");
-        }
-        if(isFloatDtype(dtype)) {
-            return floatFromBits(bits, dtype);
-        }
-        if(isSignedDtype(dtype)) {
-            // sign-extend the low `size` bytes
-            const unsigned shift = 64 - 8 * size;
-            return static_cast<int64_t>(bits << shift) >> shift;
-        }
-        return bits;
     }
 
 
