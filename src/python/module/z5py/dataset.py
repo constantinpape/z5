@@ -295,6 +295,39 @@ class Dataset:
                                        dimension_names=dimension_names,
                                        transpose_order=transpose_order, crc32c=crc32c)
 
+    @staticmethod
+    def _fill_value_scalar(fillvalue, dtype):
+        """ ``fillvalue`` as an exact Python int or float, for the C++ layer.
+
+        The value is not cast to ``dtype``: numpy would wrap or truncate values
+        that don't fit (``np.int64(300)`` as int8 is 44). The C++ layer checks
+        the value against the data type instead, as it does for the C++ API.
+
+        Raises:
+            ValueError: if ``fillvalue`` is not a real number scalar, or is an
+                integer that no 64-bit integer type holds for an integer ``dtype``.
+        """
+        value = np.asarray(fillvalue)
+        if value.ndim != 0:
+            raise ValueError("Fill value %r must be a scalar" % (fillvalue,))
+        # numpy scalars become the exact Python int / float (np.uint64(2**64 - 1)
+        # stays an int); Python ints beyond 64 bits come back as themselves
+        item = value.item()
+        if isinstance(item, bool):
+            item = int(item)
+        if not isinstance(item, (int, float)):
+            raise ValueError("Fill value %r is not valid for data type %s: expected a number"
+                             % (fillvalue, dtype))
+        if isinstance(item, int) and not -2**63 <= item < 2**64:
+            # the binding would round it to a double; no integer type holds it
+            if dtype.kind in 'iu':
+                raise ValueError("Fill value %r is out of range for data type %s" % (fillvalue, dtype))
+            try:
+                item = float(item)
+            except OverflowError:
+                raise ValueError("Fill value %r is out of range for data type %s" % (fillvalue, dtype))
+        return item
+
     @classmethod
     def _create_dataset(cls, group, name,
                         shape=None, dtype=None,
@@ -347,6 +380,7 @@ class Dataset:
 
         if parsed_dtype not in cls._dtype_dict:
             raise ValueError("Invalid data type {} for dataset".format(repr(dtype)))
+        fillvalue = cls._fill_value_scalar(fillvalue, parsed_dtype)
 
         if shards is not None and not (is_zarr and zarr_format == 3):
             raise ValueError("Sharding is only supported for zarr v3 datasets")
@@ -466,6 +500,15 @@ class Dataset:
         """
         order = tuple(self._impl.transpose_order)
         return order if order else None
+
+    @property
+    def fillvalue(self):
+        """ Fill value of this dataset: the value of elements in chunks that
+        were never written.
+
+        n5 doesn't store a fill value, so it is 0 for an opened n5 dataset.
+        """
+        return np.frombuffer(self._impl.fill_value_bytes, dtype=self.dtype)[0]
 
     @property
     def crc32c(self):

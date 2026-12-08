@@ -3,6 +3,7 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/unique_ptr.h>
+#include <nanobind/stl/variant.h>
 
 #include "z5/factory.hxx"
 
@@ -25,7 +26,7 @@ namespace z5 {
                                    const std::vector<std::size_t> & chunk_shape,
                                    const std::string & compression,
                                    const std::string & copts,
-                                   const double fill_value,
+                                   const types::FillValue & fill_value,
                                    const std::string & dimension_separator,
                                    const int zarr_format,
                                    const std::vector<std::size_t> & shards,
@@ -36,6 +37,19 @@ namespace z5 {
                 DatasetOptions options;
                 options.compressor = compression;
                 types::jsonToCompressionType(nlohmann::json::parse(copts), options.compressionOptions);
+                // z5py passes the fill value as an exact Python int or float; whether
+                // it fits the data type is decided here, as for the C++ API
+                // (createDatasetMetadata normalizes it the same way), and an
+                // invalid one is a ValueError
+                const auto dtypeIt = types::Datatypes::n5ToDtype().find(dtype);
+                if(dtypeIt != types::Datatypes::n5ToDtype().end()) {
+                    try {
+                        types::normalizeFillValue(fill_value, dtypeIt->second,
+                                                  root.isZarr() && zarr_format == 3);
+                    } catch(const std::runtime_error & e) {
+                        throw nb::value_error(e.what());
+                    }
+                }
                 options.fillValue = fill_value;
                 options.zarrDelimiter = dimension_separator;
                 options.zarrFormat = zarr_format;
