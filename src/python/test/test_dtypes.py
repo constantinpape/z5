@@ -174,10 +174,16 @@ class BoolMixin(DtypeMixin):
         ds[0, 3] = np.False_
         self.assertEqual(ds[0, :4].tolist(), [True, True, True, False])
 
-    def test_fill_value_truth_value(self):
-        # as numpy and zarr-python, the fill value is cast to bool
-        self.assertIs(bool(self._create(fillvalue=2).fillvalue), True)
-        self.assertIs(self._meta()['fill_value'], True)
+    def test_fill_value_not_cast(self):
+        # unlike numpy and zarr-python, a fill value other than 0 / 1 is not cast
+        # to its truth value but refused, as for the other data types
+        for i, value in enumerate([True, 1, np.True_, 1.0]):
+            self.assertIs(bool(self._create(key='t%i' % i, fillvalue=value).fillvalue), True, value)
+            self.assertIs(self._meta('t%i' % i)['fill_value'], True, value)
+        for value in [2, -1, 0.5, np.int64(2)]:
+            with self.assertRaises(ValueError, msg=repr(value)):
+                self._create(fillvalue=value)
+            self.assertNotIn('data', self.root, value)
 
 
 class TestBoolV2(BoolMixin, unittest.TestCase):
