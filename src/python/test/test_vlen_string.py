@@ -223,14 +223,31 @@ class TestStringV2(StringArrayMixin, unittest.TestCase):
         self.assertEqual(ds.fillvalue, '')
         self.assertEqual(ds[0, 0], '')
 
+    def test_integer_fill_value(self):
+        # zarr-python 2 writes "fill_value": 0 for every string array; as
+        # zarr-python 3, read an integer as its string form
+        for value, expected in [(0, '0'), (-12, '-12'), (2**64 - 1, str(2**64 - 1))]:
+            self._write_array('data', DATA, skip={(0, 0)})
+            with open(self._meta_path('data')) as f:
+                meta = json.load(f)
+            meta['fill_value'] = value
+            self._write_json(self._meta_path('data'), meta)
+            ds = self._open()
+            self.assertEqual(ds.fillvalue, expected)
+            # chunk (0, 0) is missing
+            self.assertEqual(ds[0, 0], expected)
+            self.assertEqual(ds[0, 1], expected)
+
     def test_refused(self):
         def set_filters(filters):
             return lambda meta: meta.update(filters=filters)
-        # no filter, another filter, extra settings, a numeric fill value
+        # no filter, another filter, extra settings, a non-integer fill value
         for edit in [set_filters(None), set_filters([]), set_filters([{'id': 'pickle'}]),
                      set_filters([{'id': 'vlen-utf8'}, {'id': 'vlen-utf8'}]),
                      set_filters([{'id': 'vlen-utf8', 'x': 1}]),
-                     lambda meta: meta.update(fill_value=0)]:
+                     lambda meta: meta.update(fill_value=1.5),
+                     lambda meta: meta.update(fill_value=True),
+                     lambda meta: meta.update(fill_value=[0])]:
             self._assert_refused(edit)
 
 

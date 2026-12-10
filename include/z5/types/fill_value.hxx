@@ -202,6 +202,11 @@ namespace types {
     // open: null means NaN for float types and 0 for integer types, a
     // non-integral number for an integer type is truncated, and a string for an
     // integer type (which old z5 versions could write) reads as 0.
+    //
+    // String types take a string. zarr v2 also accepts null (the empty string)
+    // and an integer, read as its string form (zarr-python 2 writes 0 for every
+    // string array, and zarr-python 3 reads it as "0"); zarr v3 takes only a
+    // string.
     inline FillValue fillValueFromJson(const nlohmann::json & j, const Datatype dtype, const int zarrFormat) {
         using namespace fill_value_detail;
         const bool v3 = zarrFormat == 3;
@@ -210,9 +215,16 @@ namespace types {
             if(j.is_string()) {
                 return j.get<std::string>();
             }
-            // zarr v2 object arrays may have no fill value
-            if(j.is_null() && !v3) {
-                return std::string();
+            if(!v3) {
+                // zarr v2 object arrays may have no fill value
+                if(j.is_null()) {
+                    return std::string();
+                }
+                // zarr-python 2 writes 0 by default; read an integer as its string
+                // form, as zarr-python 3 does
+                if(j.is_number_integer()) {
+                    return j.dump();
+                }
             }
             invalid(j.dump(), dtype, "expected a string");
         }
