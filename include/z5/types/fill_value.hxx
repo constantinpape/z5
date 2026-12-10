@@ -208,7 +208,8 @@ namespace types {
     // String types take a string. zarr v2 also accepts null (the empty string)
     // and an integer, read as its string form (zarr-python 2 writes 0 for every
     // string array, and zarr-python 3 reads it as "0"); zarr v3 takes only a
-    // string.
+    // string. Bytes types take the bytes base64-encoded, and zarr v2 also null
+    // (no bytes), but not an integer (zarr-python 3 refuses it too).
     inline FillValue fillValueFromJson(const nlohmann::json & j, const Datatype dtype, const int zarrFormat) {
         using namespace fill_value_detail;
         const bool v3 = zarrFormat == 3;
@@ -231,8 +232,8 @@ namespace types {
                     return std::string();
                 }
                 // zarr-python 2 writes 0 by default; read an integer as its string
-                // form, as zarr-python 3 does
-                if(j.is_number_integer()) {
+                // form, as zarr-python 3 does (which refuses it for bytes)
+                if(j.is_number_integer() && dtype != vlen_bytes) {
                     return j.dump();
                 }
             }

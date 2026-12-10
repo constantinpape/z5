@@ -203,6 +203,13 @@ class TestBytesV2(BytesMixin, unittest.TestCase):
         self._edit_meta(lambda meta: meta.update(fill_value=None))
         self.assertEqual(self._open().fillvalue, b'')
 
+    def test_integer_fill_value_refused(self):
+        # unlike a string array, an integer fill value is refused, as zarr-python 3 does
+        self._create()
+        self._edit_meta(lambda meta: meta.update(fill_value=0))
+        with self.assertRaises(RuntimeError):
+            self._open()
+
     def test_filter_selects_type(self):
         # the same |O array reads as str with vlen-utf8 and as bytes with vlen-bytes
         ds = self._create()
