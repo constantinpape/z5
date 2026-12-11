@@ -8,6 +8,7 @@ import json
 import os
 import unittest
 from shutil import rmtree
+from unittest import mock
 
 import numpy as np
 import z5py
@@ -558,6 +559,25 @@ class RawMixin(DtypeMixin):
         ds = self._create()
         ds[1, 2:4] = b'xyz'
         self.assertEqual([bytes(v) for v in ds[1, 1:5]], [self.fill, b'xyz', b'xyz', self.fill])
+
+    def test_broadcast(self):
+        # one element is written chunk by chunk, without the bytes of the region
+        ds = self._create()
+        value = self.values(2)
+        with mock.patch.object(z5py.dataset._z5py, 'write_subarray_raw',
+                               side_effect=AssertionError('broadcast built the region')):
+            ds[:] = bytes(value[0])
+            ds[2:, 1:5] = value[1]
+            with self.assertRaises(ValueError):
+                ds[0, 0] = b'ab'
+        expected = np.full(self.shape, value[0], dtype=self.dtype)
+        expected[2:, 1:5] = value[1]
+        self.assert_same(ds[:], expected)
+        # broadcasting the fill value stores no chunks
+        ds[:] = self.fill
+        stored = [name for _, _, files in os.walk(os.path.join(self.path, 'data')) for name in files
+                  if name not in ('.zarray', '.zattrs', 'zarr.json')]
+        self.assertEqual(stored, [])
 
     def test_region_dimension_validation(self):
         # a start or shape with an entry per dataset dimension is required

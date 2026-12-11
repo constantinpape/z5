@@ -759,6 +759,11 @@ class Dataset:
 
     def _write_raw(self, start, shape, item):
         """ Write ``item`` to the region ``start`` + ``shape`` of a raw dataset. """
+        if isinstance(item, (bytes, np.void)):
+            # broadcast chunk by chunk, without the bytes of the whole region
+            _z5py.write_scalar_raw(self._impl, list(start), list(shape), self._raw_item(item, self.dtype),
+                                   n_threads=self.n_threads)
+            return
         _z5py.write_subarray_raw(self._impl, self._raw_bytes(item, shape), list(start), list(shape),
                                  n_threads=self.n_threads)
 

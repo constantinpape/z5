@@ -453,6 +453,24 @@ namespace z5 {
         multiarray::writeSubarray<std::string>(ds, view, roiBegin.begin(), numberOfThreads);
     }
 
+    // write the element `item` to every element of the region [roiBegin, roiBegin + shape),
+    // chunk by chunk (no buffer for the whole region)
+    inline void writePyRawScalar(const Dataset & ds,
+                                 const std::vector<std::size_t> & roiBegin,
+                                 const std::vector<std::size_t> & shape,
+                                 const nb::bytes & item,
+                                 const int numberOfThreads) {
+        const std::size_t itemSize = checkRawDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
+        if(item.size() != itemSize) {
+            throw std::runtime_error("z5: got " + std::to_string(item.size()) + " bytes for an element of " +
+                                     std::to_string(itemSize) + " bytes");
+        }
+        const std::string value(item.c_str(), item.size());
+        nb::gil_scoped_release lift_gil;
+        multiarray::writeScalar<std::string>(ds, roiBegin.begin(), shape.begin(), value, numberOfThreads);
+    }
+
     inline nb::object readPyRawChunk(const Dataset & ds, const types::ShapeType & chunkId) {
         const std::size_t itemSize = checkRawDataset(ds);
         std::vector<std::string> out;
@@ -483,6 +501,8 @@ namespace z5 {
         module.def("write_subarray_raw", &writePyRawSubarray,
                    nb::arg("ds"), nb::arg("data"), nb::arg("roi_begin"), nb::arg("shape"),
                    nb::arg("n_threads")=1);
+        module.def("write_scalar_raw", &writePyRawScalar,
+                   nb::arg("ds"), nb::arg("roi_begin"), nb::arg("shape"), nb::arg("item"), nb::arg("n_threads")=1);
         module.def("read_chunk_raw", &readPyRawChunk, nb::arg("ds"), nb::arg("chunkId"));
         module.def("write_chunk_raw", &writePyRawChunk, nb::arg("ds"), nb::arg("chunkId"), nb::arg("data"));
     }
