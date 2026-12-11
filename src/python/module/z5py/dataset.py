@@ -7,9 +7,11 @@ methods. Datasets are not created directly; use
 :meth:`z5py.Group.create_dataset` / :meth:`z5py.Group.require_dataset` or the
 ``[]`` operator of a :class:`z5py.File` / :class:`z5py.Group`.
 """
+import base64
 import numbers
 import json
 import os
+import re
 import sys
 import warnings
 
@@ -25,6 +27,102 @@ AVAILABLE_COMPRESSORS = _z5py.get_available_codecs()
 # what zarr-python returns), else object arrays of str
 STRING_DTYPE = (np.dtypes.StringDType() if hasattr(getattr(np, 'dtypes', None), 'StringDType')
                 else np.dtype(object))
+
+
+# variable-length data types, by their name in the C++ layer: the python item
+# type, the numpy dtype of read arrays, and the numpy kinds of arrays that can be
+# written (zarr-python returns object arrays of bytes for variable_length_bytes)
+VLEN_KINDS = {
+    'string': (str, STRING_DTYPE, ('U', 'T', 'O')),
+    'variable_length_bytes': (bytes, np.dtype(object), ('S', 'O')),
+}
+# suffix of the _z5py IO functions for each kind
+_VLEN_SUFFIX = {'string': 'string', 'variable_length_bytes': 'bytes'}
+# name of each kind in error messages
+_VLEN_NAME = {'string': 'String', 'variable_length_bytes': 'Variable-length bytes'}
+
+# data types the C++ layer stores as another numpy type of the same size: the
+# IO functions of _z5py take and return arrays of the storage type, and z5py
+# hands them views (a bool dataset holds the bytes 0 and 1, as numpy does, and
+# a float16 dataset the half-precision bits)
+_STORAGE_DTYPE = {np.dtype('bool'): np.dtype('uint8'), np.dtype('float16'): np.dtype('uint16')}
+
+
+def _vlen_kind(dtype):
+    """ The variable-length kind ``dtype`` asks for, or None.
+
+    ``str``, numpy's StringDType and object give 'string'; ``bytes`` (``S0``) gives
+    'variable_length_bytes'. Fixed-length ``U<n>`` / ``S<n>`` are not variable-length
+    (zarr-python stores those as fixed-length strings).
+    """
+    if dtype is str:
+        return 'string'
+    try:
+        parsed = np.dtype(dtype)
+    except TypeError:
+        return None
+    if parsed.kind in ('T', 'O') or (parsed.kind == 'U' and parsed.itemsize == 0):
+        return 'string'
+    if parsed.kind == 'S' and parsed.itemsize == 0:
+        return 'variable_length_bytes'
+    return None
+
+
+def _vlen_items(arr, vlen, shape=None):
+    """ The items of the array ``arr`` (rectified to ``shape`` if given) as a flat
+    list, in C order, for a dataset of the variable-length kind ``vlen``.
+
+    Raises:
+        TypeError: if ``arr`` isn't an array of the kind's items (text for
+            strings, bytes for bytes), or is an object array with an item of
+            another type.
+    """
+    item_type, _, kinds = VLEN_KINDS[vlen]
+    if arr.dtype.kind not in kinds:
+        raise TypeError("%s datasets take %s data, got %s" % (_VLEN_NAME[vlen], item_type.__name__, arr.dtype))
+    if shape is not None:
+        arr = rectify_shape(arr, shape)
+    items = arr.ravel().tolist()
+    if arr.dtype.kind == 'O':
+        _check_vlen_items(items, vlen)
+    return items
+
+
+def _check_vlen_items(items, vlen):
+    """ Raise a TypeError if one of ``items`` (an iterable) isn't an item of the
+    variable-length kind ``vlen`` (a str for strings, bytes for bytes). """
+    item_type = VLEN_KINDS[vlen][0]
+    for item in items:
+        if not isinstance(item, item_type):
+            raise TypeError("%s datasets take %s data, got an item of type %s: %r"
+                            % (_VLEN_NAME[vlen], item_type.__name__, type(item).__name__, item))
+
+
+# the raw data types, by their name in the C++ layer; their numpy dtype is V<n>
+RAW_KINDS = ('raw_bits', 'raw_bytes')
+
+
+def _raw_dtype(dtype):
+    """ The C++ name and numpy dtype of the raw data type ``dtype`` asks for, or None.
+
+    A numpy ``V<n>`` dtype (``np.void``, without fields) gives zarr-python's raw bytes
+    type (``raw_bytes`` in zarr v3, ``|V<n>`` in zarr v2), the string ``'r<bits>'``
+    the zarr v3 core raw bits type (``r8``, ``r16``, ...). Both read as ``V<n>``.
+    """
+    if isinstance(dtype, str):
+        match = re.fullmatch(r'r([0-9]+)', dtype)
+        if match:
+            bits = int(match.group(1))
+            if bits == 0 or bits % 8:
+                raise ValueError("Raw bits data type %r must have a positive multiple of 8 bits" % dtype)
+            return dtype, np.dtype('V%i' % (bits // 8))
+    try:
+        parsed = np.dtype(dtype)
+    except TypeError:
+        return None
+    if parsed.kind == 'V' and parsed.fields is None and parsed.subdtype is None and parsed.itemsize > 0:
+        return 'V%i' % parsed.itemsize, parsed
+    return None
 
 
 def _navigate(file_obj, name):
@@ -101,8 +199,12 @@ class Dataset:
                    np.dtype('int16'): 'int16',
                    np.dtype('int32'): 'int32',
                    np.dtype('int64'): 'int64',
+                   np.dtype('float16'): 'float16',
                    np.dtype('float32'): 'float32',
-                   np.dtype('float64'): 'float64'}
+                   np.dtype('float64'): 'float64',
+                   np.dtype('bool'): 'bool',
+                   np.dtype('complex64'): 'complex64',
+                   np.dtype('complex128'): 'complex128'}
 
     # Compression libraries supported by zarr format
     compressors_zarr = tuple(comp for comp in COMPRESSORS_ZARR if AVAILABLE_COMPRESSORS[comp])
@@ -270,7 +372,11 @@ class Dataset:
                     raise TypeError("Chunks do not match (existing (%s) vs new (%s))" % (', '.join(map(str, ds.chunks)),
                                                                                          ', '.join(map(str, chunks))))
             if dtype is not None:
-                if np.dtype(dtype) != ds.dtype:
+                if ds._vlen or _vlen_kind(dtype):
+                    if ds._vlen != _vlen_kind(dtype):
+                        raise TypeError("Datatypes do not match (existing %s vs new %s)"
+                                        % (str(ds.dtype), str(dtype)))
+                elif (_raw_dtype(dtype) or (None, np.dtype(dtype)))[1] != ds.dtype:
                     raise TypeError("Datatypes do not match (existing %s vs new %s)" % (str(ds.dtype), str(dtype)))
             return ds
 
@@ -302,25 +408,26 @@ class Dataset:
 
     @staticmethod
     def _fill_value_scalar(fillvalue, dtype):
-        """ ``fillvalue`` as an exact Python int or float, for the C++ layer.
+        """ ``fillvalue`` as an exact Python int, float or complex, for the C++ layer.
 
         The value is not cast to ``dtype``: numpy would wrap or truncate values
         that don't fit (``np.int64(300)`` as int8 is 44). The C++ layer checks
         the value against the data type instead, as it does for the C++ API.
 
         Raises:
-            ValueError: if ``fillvalue`` is not a real number scalar, or is an
+            ValueError: if ``fillvalue`` is not a number scalar, or is an
                 integer that no 64-bit integer type holds for an integer ``dtype``.
         """
         value = np.asarray(fillvalue)
         if value.ndim != 0:
             raise ValueError("Fill value %r must be a scalar" % (fillvalue,))
-        # numpy scalars become the exact Python int / float (np.uint64(2**64 - 1)
+        # numpy scalars become the exact Python int / float / complex (np.uint64(2**64 - 1)
         # stays an int); Python ints beyond 64 bits come back as themselves
         item = value.item()
         if isinstance(item, bool):
             item = int(item)
-        if not isinstance(item, (int, float)):
+        # a complex value for a real data type is refused by the C++ layer
+        if not isinstance(item, (int, float, complex)):
             raise ValueError("Fill value %r is not valid for data type %s: expected a number"
                              % (fillvalue, dtype))
         if isinstance(item, int) and not -2**63 <= item < 2**64:
@@ -358,9 +465,20 @@ class Dataset:
                 raise ValueError("Shape is incompatible with data")
             if dtype is None:
                 dtype = data.dtype
+            elif _vlen_kind(dtype):
+                # any numpy text (or bytes) array can fill a string (or bytes) dataset
+                if data.dtype.kind not in VLEN_KINDS[_vlen_kind(dtype)][2]:
+                    raise ValueError("Datatype is incompatible with data")
             # NOTE In contrast to h5py, we don't do automatic type conversion
-            elif np.dtype(dtype) != data.dtype:
+            elif (_raw_dtype(dtype) or (None, np.dtype(dtype)))[1] != data.dtype:
                 raise ValueError("Datatype is incompatible with data")
+            if _vlen_kind(dtype) and data.dtype.kind == 'O':
+                # check the items before the dataset is created, so that a
+                # failed write doesn't leave an empty dataset behind
+                try:
+                    _check_vlen_items(data.flat, _vlen_kind(dtype))
+                except TypeError as e:
+                    raise ValueError("Datatype is incompatible with data: %s" % e) from None
         else:
             if shape is None:
                 raise TypeError("One of shape or data must be specified")
@@ -368,7 +486,9 @@ class Dataset:
             # as default data type, but require a data type if no data is given
             if dtype is None:
                 raise TypeError("One of dtype or data must be specified")
-        parsed_dtype = np.dtype(dtype)
+        vlen = _vlen_kind(dtype)
+        raw = None if vlen else _raw_dtype(dtype)
+        parsed_dtype = VLEN_KINDS[vlen][1] if vlen else (raw[1] if raw else np.dtype(dtype))
 
         # get default chunks if necessary
         # NOTE in contrast to h5py, datasets are chunked
@@ -383,9 +503,43 @@ class Dataset:
         chunks = tuple(min(ch, sh) for ch, sh in zip(chunks, shape))
         is_zarr = ghandle.is_zarr()
 
-        if parsed_dtype not in cls._dtype_dict:
-            raise ValueError("Invalid data type {} for dataset".format(repr(dtype)))
-        fillvalue = cls._fill_value_scalar(fillvalue, parsed_dtype)
+        fill_kwargs = {}
+        if vlen:
+            dtype_name = vlen
+            item_type = VLEN_KINDS[vlen][0]
+            if not is_zarr:
+                raise ValueError("Variable-length datasets are only supported for zarr")
+            if transpose_order is not None:
+                raise ValueError("transpose_order is not supported for variable-length datasets")
+            # the numeric default 0 means the empty string / bytes
+            if isinstance(fillvalue, numbers.Number) and fillvalue == 0:
+                fillvalue = item_type()
+            if not isinstance(fillvalue, item_type):
+                raise ValueError("The fill value of a %s dataset must be %s, got %r"
+                                 % (vlen, item_type.__name__, fillvalue))
+            # bytes travel base64-encoded, the form the metadata stores them in
+            if item_type is bytes:
+                fill_kwargs = {'fill_value_base64': base64.b64encode(fillvalue).decode('ascii')}
+                fillvalue = 0
+        elif raw:
+            dtype_name = raw[0]
+            if not is_zarr:
+                raise ValueError("Raw data types are only supported for zarr")
+            # the numeric default 0 means all zero bytes
+            if not (isinstance(fillvalue, numbers.Number) and fillvalue == 0):
+                fill = cls._raw_item(fillvalue, parsed_dtype)
+                fill_kwargs = {'fill_value_base64': base64.b64encode(fill).decode('ascii')}
+            fillvalue = 0
+        else:
+            if parsed_dtype.kind in ('U', 'S'):
+                raise ValueError("Fixed-length data type {} is not supported; use dtype={} for "
+                                 "variable-length {}".format(repr(dtype),
+                                                             'str' if parsed_dtype.kind == 'U' else 'bytes',
+                                                             'strings' if parsed_dtype.kind == 'U' else 'bytes'))
+            if parsed_dtype not in cls._dtype_dict:
+                raise ValueError("Invalid data type {} for dataset".format(repr(dtype)))
+            dtype_name = cls._dtype_dict[parsed_dtype]
+            fillvalue = cls._fill_value_scalar(fillvalue, parsed_dtype)
 
         if shards is not None and not (is_zarr and zarr_format == 3):
             raise ValueError("Sharding is only supported for zarr v3 datasets")
@@ -424,10 +578,10 @@ class Dataset:
             shards_arg = list(shards) if shards is not None else []
             names_arg = list(dimension_names) if dimension_names is not None else []
             transpose_arg = [int(axis) for axis in transpose_order] if transpose_order is not None else []
-            impl = _z5py.create_dataset(ghandle, name, cls._dtype_dict[parsed_dtype],
+            impl = _z5py.create_dataset(ghandle, name, dtype_name,
                                         shape, chunks, compression, copts, fillvalue,
                                         separator, 3, shards_arg, chunk_key_encoding,
-                                        names_arg, transpose_arg, bool(crc32c))
+                                        names_arg, transpose_arg, bool(crc32c), **fill_kwargs)
         else:
             # zarr v2 / n5
             # check compression / get default compression if no compression is given
@@ -447,9 +601,9 @@ class Dataset:
 
             # convert the copts to json parseable string
             copts = json.dumps(copts)
-            impl = _z5py.create_dataset(ghandle, name, cls._dtype_dict[parsed_dtype],
+            impl = _z5py.create_dataset(ghandle, name, dtype_name,
                                         shape, chunks, compression, copts, fillvalue,
-                                        dimension_separator)
+                                        dimension_separator, **fill_kwargs)
 
         handle = ghandle.get_dataset_handle(name)
         ds = cls(impl, handle, group, group._name + '/' + name, n_threads)
@@ -516,8 +670,8 @@ class Dataset:
 
         n5 doesn't store a fill value, so it is 0 for an opened n5 dataset.
         """
-        if self._is_string:
-            return self._impl.fill_value_string
+        if self._vlen:
+            return self._impl.fill_value_vlen
         return np.frombuffer(self._impl.fill_value_bytes, dtype=self.dtype)[0]
 
     @property
@@ -543,26 +697,96 @@ class Dataset:
 
     @property
     def dtype(self):
-        """ Datatype of this dataset; ``STRING_DTYPE`` for variable-length strings.
+        """ Datatype of this dataset: ``STRING_DTYPE`` for variable-length strings,
+        object (arrays of bytes) for variable-length bytes.
         """
-        return STRING_DTYPE if self._is_string else np.dtype(self._impl.dtype)
+        if self._vlen:
+            return VLEN_KINDS[self._vlen][1]
+        if self._raw:
+            return np.dtype('V%i' % self._impl.element_size)
+        return np.dtype(self._impl.dtype)
 
     @property
-    def _is_string(self):
-        """ True for variable-length string datasets (zarr "string" / ``|O``). """
-        return self._impl.dtype == 'string'
+    def _vlen(self):
+        """ The variable-length kind of this dataset (see VLEN_KINDS), or None. """
+        dtype = self._impl.dtype
+        return dtype if dtype in VLEN_KINDS else None
 
-    def _read_strings(self, start, shape):
-        """ Read the region ``start`` + ``shape`` of a string dataset. """
+    def _storage(self, arr, writing):
+        """ ``arr`` as the type the C++ layer takes for this dataset (see _STORAGE_DTYPE).
+
+        An array to write must have the dataset's dtype; it isn't converted.
+        """
+        storage = _STORAGE_DTYPE.get(self.dtype)
+        if storage is None:
+            return arr
+        if arr.dtype != self.dtype:
+            if writing:
+                raise TypeError("Data of dtype %s can't be written to a %s dataset" % (arr.dtype, self.dtype))
+            return arr
+        return arr.view(storage)
+
+    @property
+    def _raw(self):
+        """ True for a raw dataset (see RAW_KINDS). """
+        return self._impl.dtype in RAW_KINDS
+
+    @staticmethod
+    def _raw_item(item, dtype):
+        """ One raw element: ``bytes`` (or a ``np.void``) of exactly ``dtype.itemsize`` bytes. """
+        if isinstance(item, np.void):
+            item = bytes(item)
+        if not isinstance(item, bytes) or len(item) != dtype.itemsize:
+            raise ValueError("A %s element must be %i bytes, got %r" % (dtype, dtype.itemsize, item))
+        return item
+
+    def _read_raw(self, start, shape):
+        """ Read the region ``start`` + ``shape`` of a raw dataset. """
         if 0 in shape:
-            return np.empty(shape, dtype=STRING_DTYPE)
-        items = _z5py.read_subarray_string(self._impl, list(start), list(shape),
-                                           n_threads=self.n_threads)
-        return np.array(items, dtype=STRING_DTYPE).reshape(shape)
+            return np.empty(shape, dtype=self.dtype)
+        data = _z5py.read_subarray_raw(self._impl, list(start), list(shape), n_threads=self.n_threads)
+        return np.frombuffer(data, dtype=self.dtype).reshape(shape).copy()
 
-    def _check_writable_type(self):
-        if self._is_string:
-            raise TypeError("Writing string datasets is not supported yet")
+    def _raw_bytes(self, item, shape):
+        """ The bytes of ``item`` (one element, broadcast, or an array of ``shape``) in C order. """
+        if isinstance(item, (bytes, np.void)):
+            return self._raw_item(item, self.dtype) * int(np.prod(shape))
+        arr = np.asarray(item)
+        # no conversion: numpy would pad or cut other data to the element size
+        if arr.dtype != self.dtype:
+            raise TypeError("A %s dataset takes %s data, got %s" % (self.dtype, self.dtype, arr.dtype))
+        return np.ascontiguousarray(rectify_shape(arr, tuple(shape))).tobytes()
+
+    def _write_raw(self, start, shape, item):
+        """ Write ``item`` to the region ``start`` + ``shape`` of a raw dataset. """
+        if isinstance(item, (bytes, np.void)):
+            # broadcast chunk by chunk, without the bytes of the whole region
+            _z5py.write_scalar_raw(self._impl, list(start), list(shape), self._raw_item(item, self.dtype),
+                                   n_threads=self.n_threads)
+            return
+        _z5py.write_subarray_raw(self._impl, self._raw_bytes(item, shape), list(start), list(shape),
+                                 n_threads=self.n_threads)
+
+    def _read_vlen(self, start, shape):
+        """ Read the region ``start`` + ``shape`` of a variable-length dataset. """
+        dtype = VLEN_KINDS[self._vlen][1]
+        if 0 in shape:
+            return np.empty(shape, dtype=dtype)
+        read = getattr(_z5py, 'read_subarray_' + _VLEN_SUFFIX[self._vlen])
+        items = read(self._impl, list(start), list(shape), n_threads=self.n_threads)
+        return np.array(items, dtype=dtype).reshape(shape)
+
+    def _write_vlen(self, start, shape, item):
+        """ Write ``item`` (one item, broadcast, or an array of ``shape``) to the
+        region ``start`` + ``shape`` of a variable-length dataset. """
+        suffix = _VLEN_SUFFIX[self._vlen]
+        if isinstance(item, VLEN_KINDS[self._vlen][0]):
+            # broadcast chunk by chunk, without a list for the whole region
+            getattr(_z5py, 'write_scalar_' + suffix)(self._impl, list(start), list(shape), item,
+                                                     n_threads=self.n_threads)
+            return
+        getattr(_z5py, 'write_subarray_' + suffix)(self._impl, _vlen_items(np.asarray(item), self._vlen, shape),
+                                                   list(start), list(shape), n_threads=self.n_threads)
 
     @property
     def chunks_per_dimension(self):
@@ -675,13 +899,15 @@ class Dataset:
             dataset's dtype.
         """
         roi_begin, shape, to_squeeze = self.index_to_roi(index)
-        if self._is_string:
-            out = self._read_strings(roi_begin, shape)
+        if self._vlen:
+            out = self._read_vlen(roi_begin, shape)
+        elif self._raw:
+            out = self._read_raw(roi_begin, shape)
         else:
             out = np.empty(shape, dtype=self.dtype)
             if 0 not in shape:
                 _z5py.read_subarray(self._impl,
-                                    out, roi_begin,
+                                    self._storage(out, False), roi_begin,
                                     n_threads=self.n_threads)
 
         # todo: this probably has more copies than necessary
@@ -711,13 +937,18 @@ class Dataset:
             index (int, slice, ellipsis or tuple): the region to write to.
             item (scalar or np.ndarray): the value(s) to write.
         """
-        self._check_writable_type()
         roi_begin, shape, _ = self.index_to_roi(index)
         if 0 in shape:
             return
+        if self._vlen:
+            self._write_vlen(roi_begin, shape, item)
+            return
+        if self._raw:
+            self._write_raw(roi_begin, shape, item)
+            return
 
         # broadcast scalar
-        if isinstance(item, (numbers.Number, np.number)):
+        if isinstance(item, (numbers.Number, np.number, np.bool_)):
             _z5py.write_scalar(self._impl, roi_begin,
                                list(shape), item,
                                str(self.dtype), self.n_threads)
@@ -739,7 +970,7 @@ class Dataset:
 
         item_arr = rectify_shape(item_arr, shape)
         _z5py.write_subarray(self._impl,
-                             item_arr,
+                             self._storage(item_arr, True),
                              roi_begin,
                              n_threads=self.n_threads)
 
@@ -796,9 +1027,16 @@ class Dataset:
             start (tuple): offset of the roi to write.
             data (np.ndarray): data to write; shape determines the roi shape.
         """
-        self._check_writable_type()
+        if self._vlen:
+            data = np.asarray(data)
+            self._write_vlen(start, data.shape, data)
+            return
+        if self._raw:
+            data = np.asarray(data)
+            self._write_raw(start, data.shape, data)
+            return
         _z5py.write_subarray(self._impl,
-                             np.require(data, requirements='C'),
+                             self._storage(np.require(data, requirements='C'), True),
                              list(start),
                              n_threads=self.n_threads)
 
@@ -817,10 +1055,12 @@ class Dataset:
             np.ndarray
         """
         shape = tuple(sto - sta for sta, sto in zip(start, stop))
-        if self._is_string:
-            return self._read_strings(start, shape)
+        if self._vlen:
+            return self._read_vlen(start, shape)
+        if self._raw:
+            return self._read_raw(start, shape)
         out = np.empty(shape, dtype=self.dtype)
-        _z5py.read_subarray(self._impl, out, start, n_threads=self.n_threads)
+        _z5py.read_subarray(self._impl, self._storage(out, False), start, n_threads=self.n_threads)
         return out
 
     def chunk_exists(self, chunk_indices):
@@ -847,7 +1087,20 @@ class Dataset:
         """
         if self.is_zarr and varlen:
             raise RuntimeError("Varlength chunks are not supported in zarr")
-        self._check_writable_type()
+        if self._vlen:
+            if varlen:
+                raise ValueError("Variable-length datasets have no varlen (n5) chunks")
+            write = getattr(_z5py, 'write_chunk_' + _VLEN_SUFFIX[self._vlen])
+            # as object, so a list keeps trailing NUL characters (a U<n> / S<n> array drops them)
+            write(self._impl, chunk_indices, _vlen_items(np.asarray(data, dtype=object), self._vlen))
+            return
+        if self._raw:
+            if varlen:
+                raise ValueError("Raw datasets have no varlen (n5) chunks")
+            _z5py.write_chunk_raw(self._impl, chunk_indices, self._raw_bytes(data, self.chunks))
+            return
+        if self.dtype in _STORAGE_DTYPE:
+            data = self._storage(np.asarray(data), True)
         _z5py.write_chunk(self._impl, chunk_indices, data, varlen)
 
     def read_chunk(self, chunk_indices):
@@ -861,11 +1114,15 @@ class Dataset:
         """
         # the existence check happens in C++ (returning None for a missing chunk);
         # checking here as well would double the existence probe per chunk read
-        if self._is_string:
-            items = _z5py.read_chunk_string(self._impl, chunk_indices)
-            return None if items is None else np.array(items, dtype=STRING_DTYPE).reshape(self.chunks)
-        chunk_reader = getattr(_z5py, 'read_chunk_%s' % self._impl.dtype)
-        return chunk_reader(self._impl, chunk_indices)
+        if self._vlen:
+            items = getattr(_z5py, 'read_chunk_' + _VLEN_SUFFIX[self._vlen])(self._impl, chunk_indices)
+            return None if items is None else np.array(items, dtype=self.dtype).reshape(self.chunks)
+        if self._raw:
+            data = _z5py.read_chunk_raw(self._impl, chunk_indices)
+            return None if data is None else np.frombuffer(data, dtype=self.dtype).reshape(self.chunks).copy()
+        storage = _STORAGE_DTYPE.get(self.dtype, self.dtype)
+        chunk = getattr(_z5py, 'read_chunk_%s' % storage.name)(self._impl, chunk_indices)
+        return None if chunk is None else chunk.view(self.dtype)
 
     def get_chunk_shape(self, chunk_indices, from_header=False):
         """ Get the shape of chunk.

@@ -8,6 +8,36 @@ namespace z5 {
 namespace util {
 
 
+    // Element order of a chunk buffer handed to a dataset's chunk IO. ``logical``
+    // is the C-order chunk (the public readChunk / writeChunk contract);
+    // ``stored`` skips the ``transpose`` codec and holds the elements in the order
+    // they are stored, for callers that address the buffer through
+    // Dataset::chunkBufferStrides() -- the sub-array paths, which then permute
+    // while copying to / from the request instead of in a separate pass.
+    enum class ChunkOrder {logical, stored};
+
+
+    // element strides that address a C-order buffer of the transposed shape
+    // (``shape.transpose(order)``) by coordinates of `shape`; C-order strides of
+    // `shape` for the identity (empty `order`)
+    inline types::ShapeType transposedStrides(const types::ShapeType & shape,
+                                              const std::vector<std::size_t> & order) {
+        if(order.empty()) {
+            return multiarray::cOrderStrides(shape);
+        }
+        types::ShapeType storedShape(order.size());
+        for(std::size_t i = 0; i < order.size(); ++i) {
+            storedShape[i] = shape[order[i]];
+        }
+        const auto cStrides = multiarray::cOrderStrides(storedShape);
+        types::ShapeType strides(order.size());
+        for(std::size_t i = 0; i < order.size(); ++i) {
+            strides[order[i]] = cStrides[i];
+        }
+        return strides;
+    }
+
+
     // The zarr v3 codec stages that act on array elements rather than bytes: the
     // ``transpose`` array-to-array codec and the ``endian`` of the ``bytes`` codec.
     // Encoding maps a C-order chunk of the logical chunk shape to the element
@@ -21,22 +51,24 @@ namespace util {
         std::vector<std::size_t> order;
         // logical (decoded) chunk shape; only used when transposing
         types::ShapeType chunkShape;
+        // std::string elements: 0 for variable-length items (the vlen
+        // framing), else the byte size of every raw item, stored back to back
+        std::size_t fixedItemSize = 0;
 
         inline bool isIdentity() const {return !reverseBytes && order.empty();}
 
         // element strides that address the stored (transposed, C-order) buffer by
         // logical chunk coordinates
         inline types::ShapeType storedStrides() const {
-            types::ShapeType storedShape(order.size());
-            for(std::size_t i = 0; i < order.size(); ++i) {
-                storedShape[i] = chunkShape[order[i]];
-            }
-            const auto cStrides = multiarray::cOrderStrides(storedShape);
-            types::ShapeType strides(order.size());
-            for(std::size_t i = 0; i < order.size(); ++i) {
-                strides[order[i]] = cStrides[i];
-            }
-            return strides;
+            return transposedStrides(chunkShape, order);
+        }
+
+        // the codecs for a buffer that already holds the stored element order
+        // (ChunkOrder::stored): everything but the transpose
+        inline ArrayCodecs withoutTranspose() const {
+            ArrayCodecs codecs = *this;
+            codecs.order.clear();
+            return codecs;
         }
 
         inline void checkSize(const std::size_t n) const {
@@ -47,6 +79,25 @@ namespace util {
             }
         }
     };
+
+
+    // reverse the byte order of `n` elements for a big-endian ``bytes`` codec,
+    // which swaps each part of a complex number on its own
+    template<class T>
+    inline void reverseElementBytes(T * data, const std::size_t n) {
+        if constexpr(isVlenElement<T>) {
+            // strings and raw elements have no byte order (MixinTyped never
+            // sets reverseBytes for them)
+            throw std::logic_error("z5: byte order of string elements");
+        } else if constexpr(types::isComplexType<T>) {
+            using U = typename T::value_type;
+            // std::complex<U> is laid out as U[2]
+            U * parts = reinterpret_cast<U *>(data);
+            util::reverseEndiannessInplace<U>(parts, parts + 2 * n);
+        } else {
+            util::reverseEndiannessInplace<T>(data, data + n);
+        }
+    }
 
 
     // encode `n` logical chunk elements to the stored element order. Returns
@@ -67,7 +118,7 @@ namespace util {
             tmp.assign(dataIn, dataIn + n);
         }
         if(codecs.reverseBytes && sizeof(T) > 1) {
-            util::reverseEndiannessInplace<T>(tmp.begin(), tmp.end());
+            reverseElementBytes(tmp.data(), n);
         }
         return tmp.data();
     }
@@ -77,7 +128,7 @@ namespace util {
     template<class T>
     inline void decodeElements(T * data, const std::size_t n, const ArrayCodecs & codecs) {
         if(codecs.reverseBytes && sizeof(T) > 1) {
-            util::reverseEndiannessInplace<T>(data, data + n);
+            reverseElementBytes(data, n);
         }
         if(!codecs.order.empty()) {
             codecs.checkSize(n);
@@ -89,10 +140,43 @@ namespace util {
     }
 
 
+    // the bytes of `n` raw items of `itemSize` bytes each, back to back
+    inline void encodeFixed(const std::string * items, const std::size_t n, const std::size_t itemSize,
+                            std::vector<char> & out) {
+        out.resize(n * itemSize);
+        for(std::size_t i = 0; i < n; ++i) {
+            if(items[i].size() != itemSize) {
+                throw std::runtime_error("z5: raw element has " + std::to_string(items[i].size()) +
+                                         " bytes, expected " + std::to_string(itemSize));
+            }
+            std::copy(items[i].begin(), items[i].end(), out.begin() + i * itemSize);
+        }
+    }
+
+    inline void decodeFixed(const char * in, const std::size_t n, const std::size_t itemSize, std::string * items) {
+        for(std::size_t i = 0; i < n; ++i) {
+            items[i].assign(in + i * itemSize, itemSize);
+        }
+    }
+
+
     template<class T, class COMPRESSOR>
-    inline void compress(const T * dataIn, const std::size_t dataSize, std::vector<char> & buffer, const COMPRESSOR & compressor) {
+    inline void compress(const T * dataIn, const std::size_t dataSize, std::vector<char> & buffer,
+                         const COMPRESSOR & compressor, const std::size_t fixedItemSize=0) {
         if constexpr(isVlenElement<T>) {
-            throw std::runtime_error("z5: writing variable-length string chunks is not supported yet");
+            // variable-length items: frame them as one byte stream (raw items:
+            // their bytes back to back), then compress it
+            std::vector<char> encoded;
+            if(fixedItemSize) {
+                encodeFixed(dataIn, dataSize, fixedItemSize, encoded);
+            } else {
+                encodeVlen(dataIn, dataSize, encoded);
+            }
+            if(compressor->isRaw()) {
+                buffer.swap(encoded);
+            } else {
+                compressor->compress(encoded.data(), buffer, encoded.size());
+            }
         } else if(compressor->isRaw()) {
             // raw compression (no compression and no codec chain): bypass the
             // compression step but copy the data
@@ -181,7 +265,7 @@ namespace util {
                                const void * dataIn,
                                std::vector<char> & buffer,
                                const COMPRESSOR & compressor,
-                               const T fillValue,
+                               const T & fillValue,
                                const bool isVarlen=false,
                                const std::size_t varSize=0,
                                const ArrayCodecs & arrayCodecs=ArrayCodecs()) {
@@ -198,10 +282,10 @@ namespace util {
         // check if the chunk is empty (i.e. all fillvalue) and if so don't write it
         // this does not apply if we have a varlen dataset for which the fillvalue is not defined
         if(!isVarlen) {
-            // we need the temporary reference to capture in the lambda
+            // by reference: the elements can be strings
             const bool isEmpty = std::all_of(static_cast<const T*>(dataIn),
                                              static_cast<const T*>(dataIn) + chunkSize,
-                                             [fillValue](const T val){return val == fillValue;});
+                                             [&fillValue](const T & val){return val == fillValue;});
             // return false if the chunk is empty
             if(isEmpty) {
                 return false;
@@ -218,7 +302,7 @@ namespace util {
             std::vector<T> dataTmp;
             const T * encoded = encodeElements(static_cast<const T*>(dataIn), dataSize,
                                                arrayCodecs, dataTmp);
-            compress(encoded, dataSize, buffer, compressor);
+            compress(encoded, dataSize, buffer, compressor, arrayCodecs.fixedItemSize);
         } else {
             data_to_n5_format<T>(dataIn, dataSize,
                                  chunk_shape, buffer,
@@ -248,9 +332,26 @@ namespace util {
     inline void decompress(const char * buffer, const std::size_t nBytes, void * dataOut,
                            const std::size_t data_size, const COMPRESSOR & compressor,
                            const ArrayCodecs & arrayCodecs=ArrayCodecs()) {
-        // variable-length items have no element codecs (no transpose, no byte order)
         if constexpr(isVlenElement<T>) {
-            decompressVlen(buffer, nBytes, static_cast<std::string *>(dataOut), data_size, compressor);
+            std::string * items = static_cast<std::string *>(dataOut);
+            if(arrayCodecs.fixedItemSize) {
+                // raw items: a known number of bytes; they may be transposed
+                const std::size_t expected = data_size * arrayCodecs.fixedItemSize;
+                if(compressor->isRaw()) {
+                    if(nBytes != expected) {
+                        throw std::runtime_error("z5: raw chunk does not have the expected size");
+                    }
+                    decodeFixed(buffer, data_size, arrayCodecs.fixedItemSize, items);
+                } else {
+                    std::vector<char> bytes(expected);
+                    compressor->decompress(buffer, nBytes, bytes.data(), expected);
+                    decodeFixed(bytes.data(), data_size, arrayCodecs.fixedItemSize, items);
+                }
+                decodeElements(items, data_size, arrayCodecs);
+            } else {
+                // variable-length items have no element codecs (no transpose, no byte order)
+                decompressVlen(buffer, nBytes, items, data_size, compressor);
+            }
         } else {
             // we don't need to decompress for raw compression
             if(compressor->isRaw()) {

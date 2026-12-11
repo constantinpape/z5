@@ -20,6 +20,7 @@ additionally gated on v3 sharding (which implies the crc32c shard index).
 import json
 import os
 import unittest
+import warnings
 from abc import ABC
 from shutil import rmtree
 
@@ -986,7 +987,7 @@ class TestInteropZarrPyZeroDim(unittest.TestCase):
 
 @requires_zarr_v3
 class TestInteropZarrPyStrings(unittest.TestCase):
-    """Variable-length string arrays written by zarr-python (``dtype=str``), read by z5."""
+    """Variable-length string arrays (zarr-python's ``dtype=str``) between zarr-python and z5."""
     path = "interop_strings.zr"
     data = np.array([["a", "h\u00e9llo", "", "xyz\u20ac", "q"],
                      ["long " * 50, "b", "c", "\u65e5\u672c", "z"],
@@ -1042,6 +1043,43 @@ class TestInteropZarrPyStrings(unittest.TestCase):
     def test_v3(self):
         self._check(3)
 
+    def _check_write(self, zarr_format):
+        from z5py.dataset import AVAILABLE_COMPRESSORS
+        f = z5py.File(self.path, mode="w", use_zarr_format=True, zarr_format=zarr_format)
+        layouts = {name: {"compression": name}
+                   for name in ("raw", "gzip", "zlib", "bzip2", "blosc", "zstd", "xz", "lz4")
+                   if AVAILABLE_COMPRESSORS[name] and (zarr_format == 3 or name not in ("xz", "lz4"))}
+        layouts["fill"] = {"compression": "raw", "fillvalue": "--"}
+        if zarr_format == 3:
+            layouts["sharded"] = {"compression": "gzip", "shards": (2, 4)}
+            layouts["crc32c"] = {"compression": "gzip", "crc32c": True}
+            layouts["v2_keys"] = {"compression": "raw", "chunk_key_encoding": "v2"}
+        for name, kwargs in layouts.items():
+            with warnings.catch_warnings():
+                # every codec, including the zarr v3 numcodecs.* ones
+                warnings.simplefilter('ignore', z5py.NonPortableCodecWarning)
+                ds = f.create_dataset(name, shape=self.data.shape, chunks=(2, 2), dtype=str, **kwargs)
+            ds[:, 1:] = self.data[:, 1:]
+            expected = self.data.copy()
+            expected[:, 0] = ds.fillvalue
+
+            # z5 -> zarr
+            za = zarr.open_array(store=self.path, path=name, mode="a")
+            self.assertEqual(za[:].tolist(), expected.tolist(), name)
+            self.assertEqual(za.fill_value, ds.fillvalue, name)
+
+            # zarr rewrites part of z5's chunks -> z5
+            za[1:3, 0:3] = np.array([["p", "q", "r"], ["s", "t", "\u00fc"]], dtype=object)
+            expected[1:3, 0:3] = [["p", "q", "r"], ["s", "t", "\u00fc"]]
+            self.assertEqual(z5py.File(self.path, mode="r")[name][:].tolist(), expected.tolist(), name)
+
+    def test_write_v2(self):
+        self._check_write(2)
+
+    @requires_z5_v3
+    def test_write_v3(self):
+        self._check_write(3)
+
     @requires_z5_v3
     def test_zero_dim(self):
         zarr.open_group(self.path, mode="w", zarr_format=3)
@@ -1049,6 +1087,163 @@ class TestInteropZarrPyStrings(unittest.TestCase):
                                compressors=None)
         za[()] = "only \u00fcne"
         self.assertEqual(z5py.File(self.path, mode="r")["s"][()], "only \u00fcne")
+
+
+@requires_zarr_v3
+class TestInteropZarrPyBytes(unittest.TestCase):
+    """Variable-length bytes arrays (zarr-python's ``VariableLengthBytes``), both directions."""
+    path = "interop_bytes.zr"
+
+    def setUp(self):
+        values = [b"a", b"", b"\x00\xff\x00", b"x" * 300, b"nul\x00", b"\xe9", b"q", b"r",
+                  b"s", b"t", b"u", b"\x00"]
+        self.data = np.empty(len(values), dtype=object)
+        self.data[:] = values
+        self.data = self.data.reshape(3, 4)
+
+    def tearDown(self):
+        try:
+            rmtree(self.path)
+        except OSError:
+            pass
+
+    def _check(self, zarr_format):
+        from zarr.dtype import VariableLengthBytes
+        compressors = {"raw": None, "gzip": numcodecs.GZip() if zarr_format == 2 else None}
+        if zarr_format == 3:
+            from zarr.codecs import GzipCodec
+            compressors["gzip"] = GzipCodec()
+        f = z5py.File(self.path, mode="w", use_zarr_format=True, zarr_format=zarr_format)
+        for name, compressor in compressors.items():
+            # zarr -> z5
+            key = "zarr_" + name
+            za = zarr.create_array(store=self.path, name=key, shape=self.data.shape, chunks=(2, 2),
+                                   dtype=VariableLengthBytes(), zarr_format=zarr_format,
+                                   fill_value=b"fi\x00", compressors=compressor)
+            za[:, :3] = self.data[:, :3]
+            ds = f[key]
+            self.assertEqual(ds.fillvalue, b"fi\x00", key)
+            self.assertEqual(ds[:].tolist(), za[:].tolist(), key)
+
+            # z5 -> zarr, then zarr rewrites part of it -> z5
+            key = "z5_" + name
+            ds = f.create_dataset(key, shape=self.data.shape, chunks=(2, 2), dtype=bytes,
+                                  fillvalue=b"\x01", compression=name)
+            ds[:, 1:] = self.data[:, 1:]
+            expected = self.data.copy()
+            expected[:, 0] = b"\x01"
+            za = zarr.open_array(store=self.path, path=key, mode="a")
+            self.assertEqual(za.fill_value, b"\x01", key)
+            self.assertEqual(za[:].tolist(), expected.tolist(), key)
+            za[0, 0:2] = np.array([b"\xaa", b"\xbb"], dtype=object)
+            expected[0, 0:2] = [b"\xaa", b"\xbb"]
+            self.assertEqual(f[key][:].tolist(), expected.tolist(), key)
+
+    def test_v2(self):
+        self._check(2)
+
+    @requires_z5_v3
+    def test_v3(self):
+        self._check(3)
+
+
+@requires_zarr_v3
+class TestInteropZarrPyDtypes(unittest.TestCase):
+    """The zarr data types n5 lacks, both directions: zarr v2, v3 and v3
+    sharded, with a non-default fill value and partial writes."""
+    path = "interop_dtypes.zr"
+    # name -> (sample values of n elements, fill value)
+    dtypes = {
+        "bool": (lambda n: np.random.RandomState(0).rand(n) > .5, True),
+        "float16": (lambda n: np.random.RandomState(0).randn(n).astype("float16"), -0.25),
+        "complex64": (lambda n: (np.random.RandomState(0).randn(n) * (1 - 2j)).astype("complex64"), 1 - 2j),
+        "complex128": (lambda n: np.random.RandomState(0).randn(n) * (0.5 + 3j), complex(np.inf, 1)),
+        "V3": (lambda n: np.frombuffer(np.random.RandomState(0).bytes(3 * n), dtype="V3"), b"\x01\x02\x03"),
+    }
+    layouts = {"v2": ({"zarr_format": 2}, {}),
+               "v3": ({"zarr_format": 3}, {}),
+               "v3_sharded": ({"zarr_format": 3, "shards": (4, 6)}, {"shards": (4, 6)})}
+
+    def setUp(self):
+        # zarr-python warns that raw_bytes has no zarr v3 specification yet
+        catcher = warnings.catch_warnings()
+        catcher.__enter__()
+        self.addCleanup(catcher.__exit__, None, None, None)
+        warnings.filterwarnings("ignore", message=".*does not have a Zarr V3 specification")
+
+    def tearDown(self):
+        try:
+            rmtree(self.path)
+        except OSError:
+            pass
+
+    def _compressors(self, zarr_format):
+        if zarr_format == 2:
+            return {"raw": None, "gzip": numcodecs.GZip()}
+        from zarr.codecs import GzipCodec
+        return {"raw": None, "gzip": GzipCodec()}
+
+    @staticmethod
+    def _zarr_can_shard(dtype):
+        # zarr-python before 3.3 fails to write sharded raw_bytes arrays (it hashes
+        # the void fill value); 3.1 is the last release for python 3.11
+        zarr_version = tuple(int(v) for v in zarr.__version__.split(".")[:2])
+        return np.dtype(dtype).kind != "V" or zarr_version >= (3, 3)
+
+    def _check(self, layout):
+        zarr_kwargs, z5_kwargs = self.layouts[layout]
+        zarr_format = zarr_kwargs["zarr_format"]
+        f = z5py.File(self.path, mode="w", use_zarr_format=True, zarr_format=zarr_format)
+        shape, chunks = (7, 9), (2, 3)
+        for dtype, (values, fill) in self.dtypes.items():
+            if "shards" in zarr_kwargs and not self._zarr_can_shard(dtype):
+                continue
+            data = values(63).reshape(shape)
+            for name, compressor in self._compressors(zarr_format).items():
+                msg = "%s %s %s" % (layout, dtype, name)
+                expected = np.full(shape, fill, dtype=dtype)
+                expected[1:6, 2:] = data[1:6, 2:]
+
+                # zarr -> z5, then z5 rewrites part of it -> zarr
+                key = "zarr_%s_%s" % (dtype, name)
+                za = zarr.create_array(store=self.path, name=key, shape=shape, chunks=chunks,
+                                       dtype=dtype, fill_value=fill, compressors=compressor,
+                                       **zarr_kwargs)
+                za[1:6, 2:] = data[1:6, 2:]
+                ds = f[key]
+                self.assertEqual(ds.dtype, np.dtype(dtype), msg)
+                self.assertEqual(ds.fillvalue, np.asarray(fill, dtype=dtype), msg)
+                np.testing.assert_array_equal(ds[:], expected, msg)
+                ds[0, :4] = data[0, :4]
+                expected[0, :4] = data[0, :4]
+                np.testing.assert_array_equal(
+                    zarr.open_array(store=self.path, path=key, mode="r")[:], expected, msg)
+
+                # z5 -> zarr, then zarr rewrites part of it -> z5
+                key = "z5_%s_%s" % (dtype, name)
+                expected = np.full(shape, fill, dtype=dtype)
+                expected[1:6, 2:] = data[1:6, 2:]
+                ds = f.create_dataset(key, shape=shape, chunks=chunks, dtype=dtype, fillvalue=fill,
+                                      compression=name, **z5_kwargs)
+                ds[1:6, 2:] = data[1:6, 2:]
+                za = zarr.open_array(store=self.path, path=key, mode="a")
+                self.assertEqual(za.dtype, np.dtype(dtype), msg)
+                self.assertEqual(za.fill_value, np.asarray(fill, dtype=dtype), msg)
+                np.testing.assert_array_equal(za[:], expected, msg)
+                za[6, :] = data[6, :]
+                expected[6, :] = data[6, :]
+                np.testing.assert_array_equal(f[key][:], expected, msg)
+
+    def test_v2(self):
+        self._check("v2")
+
+    @requires_z5_v3
+    def test_v3(self):
+        self._check("v3")
+
+    @requires_z5_v3_sharding
+    def test_v3_sharded(self):
+        self._check("v3_sharded")
 
 
 if __name__ == '__main__':
