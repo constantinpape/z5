@@ -50,11 +50,30 @@ namespace z5 {
     }
 
 
+    // The region arguments of the subarray functions must have one entry per
+    // dimension of the dataset: the multiarray functions read ds.dimension()
+    // entries from them (reading past the end otherwise).
+    inline void checkRegion(const Dataset & ds, const std::vector<std::size_t> & roiBegin,
+                            const std::size_t regionDims, const char * region) {
+        const std::size_t dim = ds.dimension();
+        if(roiBegin.size() != dim) {
+            throw nb::value_error(("z5: roi_begin has " + std::to_string(roiBegin.size()) +
+                                   " entries for a dataset with " + std::to_string(dim) +
+                                   " dimensions").c_str());
+        }
+        if(regionDims != dim) {
+            throw nb::value_error(("z5: " + std::string(region) + " has " + std::to_string(regionDims) +
+                                   " dimensions for a dataset with " + std::to_string(dim)).c_str());
+        }
+    }
+
+
     template<class T>
     inline void writePySubarray(const Dataset & ds,
                                 const nb::ndarray<nb::numpy, const T, nb::c_contig> in,
                                 const std::vector<std::size_t> & roiBegin,
                                 const int numberOfThreads) {
+        checkRegion(ds, roiBegin, in.ndim(), "the data");
         const auto view = constViewFromArray<T>(in);
         multiarray::writeSubarray<T>(ds, view, roiBegin.begin(), numberOfThreads);
     }
@@ -65,6 +84,7 @@ namespace z5 {
                                nb::ndarray<nb::numpy, T, nb::c_contig> out,
                                const std::vector<std::size_t> & roiBegin,
                                const int numberOfThreads) {
+        checkRegion(ds, roiBegin, out.ndim(), "the output array");
         const auto view = viewFromArray<T>(out);
         multiarray::readSubarray<T>(ds, view, roiBegin.begin(), numberOfThreads);
     }
@@ -76,6 +96,7 @@ namespace z5 {
                               const std::vector<std::size_t> & roiShape,
                               const T val,
                               const int numberOfThreads) {
+        checkRegion(ds, roiBegin, roiShape.size(), "the shape");
         multiarray::writeScalar<T>(ds, roiBegin.begin(), roiShape.begin(), val, numberOfThreads);
     }
 
@@ -192,6 +213,7 @@ namespace z5 {
                                                          const std::vector<std::size_t> & shape,
                                                          const int numberOfThreads) {
         checkStringDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
         const std::size_t size = std::accumulate(shape.begin(), shape.end(), std::size_t(1),
                                                  std::multiplies<std::size_t>());
         std::vector<std::string> out(size);
@@ -201,6 +223,48 @@ namespace z5 {
             multiarray::readSubarray<std::string>(ds, view, roiBegin.begin(), numberOfThreads);
         }
         return out;
+    }
+
+    // write `items` (C order) to the region [roiBegin, roiBegin + shape)
+    inline void writePyStringSubarray(const Dataset & ds,
+                                      const std::vector<std::string> & items,
+                                      const std::vector<std::size_t> & roiBegin,
+                                      const std::vector<std::size_t> & shape,
+                                      const int numberOfThreads) {
+        checkStringDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
+        const std::size_t size = std::accumulate(shape.begin(), shape.end(), std::size_t(1),
+                                                 std::multiplies<std::size_t>());
+        if(items.size() != size) {
+            throw std::runtime_error("z5: got " + std::to_string(items.size()) + " strings for a region of " +
+                                     std::to_string(size));
+        }
+        const auto view = multiarray::makeView(items.data(), types::ShapeType(shape.begin(), shape.end()));
+        multiarray::writeSubarray<std::string>(ds, view, roiBegin.begin(), numberOfThreads);
+    }
+
+    // write one full chunk (zarr chunks always hold the full chunk shape)
+    // write `val` to every element of the region [roiBegin, roiBegin + shape),
+    // chunk by chunk (no buffer for the whole region)
+    inline void writePyStringScalar(const Dataset & ds,
+                                    const std::vector<std::size_t> & roiBegin,
+                                    const std::vector<std::size_t> & shape,
+                                    const std::string & val,
+                                    const int numberOfThreads) {
+        checkStringDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
+        multiarray::writeScalar<std::string>(ds, roiBegin.begin(), shape.begin(), val, numberOfThreads);
+    }
+
+    inline void writePyStringChunk(const Dataset & ds, const types::ShapeType & chunkId,
+                                   const std::vector<std::string> & items) {
+        checkStringDataset(ds);
+        if(items.size() != ds.defaultChunkSize()) {
+            throw std::runtime_error("Chunk data has the wrong number of elements: " +
+                                     std::to_string(items.size()) + " instead of " +
+                                     std::to_string(ds.defaultChunkSize()));
+        }
+        ds.writeChunk(chunkId, items.data());
     }
 
     // read one chunk (zarr: always the full chunk shape); None if it doesn't exist
@@ -341,6 +405,16 @@ namespace z5 {
                    nb::arg("ds"), nb::arg("roi_begin"), nb::arg("shape"), nb::arg("n_threads")=1);
         module.def("read_chunk_string", &readPyStringChunk,
                    nb::arg("ds"), nb::arg("chunkId"));
+        // the strings are converted from python before the GIL is released
+        module.def("write_subarray_string", &writePyStringSubarray,
+                   nb::arg("ds"), nb::arg("items"), nb::arg("roi_begin"), nb::arg("shape"),
+                   nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release>());
+        module.def("write_scalar_string", &writePyStringScalar,
+                   nb::arg("ds"), nb::arg("roi_begin"), nb::arg("shape"), nb::arg("val"),
+                   nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release>());
+        module.def("write_chunk_string", &writePyStringChunk,
+                   nb::arg("ds"), nb::arg("chunkId"), nb::arg("items"),
+                   nb::call_guard<nb::gil_scoped_release>());
 
         // export I/O for all dtypes
         // integer types
