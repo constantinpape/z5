@@ -17,6 +17,7 @@ import unittest
 import warnings
 import zlib
 from shutil import rmtree
+from unittest import mock
 
 import numpy as np
 import z5py
@@ -269,6 +270,30 @@ class StringArrayMixin:
             ds[region] = value
             expected[region] = value
             self._assert_equal(self._open()[:], expected)
+
+    def test_broadcast(self):
+        # a str is written chunk by chunk, without the strings of the whole region
+        ds = self._create(fillvalue='-')
+        with mock.patch.object(z5py.dataset._z5py, 'write_subarray_string',
+                               side_effect=AssertionError('broadcast built the region')):
+            ds[:] = 'x'
+            self._assert_equal(self._open()[:], np.full(DATA.shape, 'x', dtype=object))
+            ds[1:, 2:] = np.str_('é')
+            ds[0, 4] = ''
+        expected = np.full(DATA.shape, 'x', dtype=object)
+        expected[1:, 2:] = 'é'
+        expected[0, 4] = ''
+        self._assert_equal(self._open()[:], expected)
+        # broadcasting the fill value stores no chunks
+        ds[:] = '-'
+        self.assertEqual(self._stored_chunks('data'), {})
+        if self.zarr_format == 3:
+            sharded = self._create('sharded', shards=(2, 4))
+            sharded[:] = 'y'
+            sharded[1:, 1:] = 'z'
+            expected = np.full(DATA.shape, 'y', dtype=object)
+            expected[1:, 1:] = 'z'
+            self._assert_equal(self._open('sharded')[:], expected)
 
     def test_fill_chunks_not_stored(self):
         ds = self._create(fillvalue='-')

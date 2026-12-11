@@ -221,6 +221,17 @@ namespace z5 {
     }
 
     // write one full chunk (zarr chunks always hold the full chunk shape)
+    // write `val` to every element of the region [roiBegin, roiBegin + shape),
+    // chunk by chunk (no buffer for the whole region)
+    inline void writePyStringScalar(const Dataset & ds,
+                                    const std::vector<std::size_t> & roiBegin,
+                                    const std::vector<std::size_t> & shape,
+                                    const std::string & val,
+                                    const int numberOfThreads) {
+        checkStringDataset(ds);
+        multiarray::writeScalar<std::string>(ds, roiBegin.begin(), shape.begin(), val, numberOfThreads);
+    }
+
     inline void writePyStringChunk(const Dataset & ds, const types::ShapeType & chunkId,
                                    const std::vector<std::string> & items) {
         checkStringDataset(ds);
@@ -373,6 +384,9 @@ namespace z5 {
         // the strings are converted from python before the GIL is released
         module.def("write_subarray_string", &writePyStringSubarray,
                    nb::arg("ds"), nb::arg("items"), nb::arg("roi_begin"), nb::arg("shape"),
+                   nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release>());
+        module.def("write_scalar_string", &writePyStringScalar,
+                   nb::arg("ds"), nb::arg("roi_begin"), nb::arg("shape"), nb::arg("val"),
                    nb::arg("n_threads")=1, nb::call_guard<nb::gil_scoped_release>());
         module.def("write_chunk_string", &writePyStringChunk,
                    nb::arg("ds"), nb::arg("chunkId"), nb::arg("items"),

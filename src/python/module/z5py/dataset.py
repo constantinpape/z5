@@ -636,11 +636,12 @@ class Dataset:
         """ Write ``item`` (a str, broadcast, or a text array of ``shape``) to a
         string dataset at ``start``. """
         if isinstance(item, str):
-            items = [item] * int(np.prod(shape))
-        else:
-            items = _string_items(np.asarray(item), shape)
-        _z5py.write_subarray_string(self._impl, items, list(start), list(shape),
-                                    n_threads=self.n_threads)
+            # broadcast chunk by chunk, without a list for the whole region
+            _z5py.write_scalar_string(self._impl, list(start), list(shape), item,
+                                      n_threads=self.n_threads)
+            return
+        _z5py.write_subarray_string(self._impl, _string_items(np.asarray(item), shape), list(start),
+                                    list(shape), n_threads=self.n_threads)
 
     @property
     def chunks_per_dimension(self):
