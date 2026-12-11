@@ -430,6 +430,7 @@ namespace z5 {
                                        const std::vector<std::size_t> & shape,
                                        const int numberOfThreads) {
         const std::size_t itemSize = checkRawDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
         std::vector<std::string> out(regionSize(shape));
         {
             nb::gil_scoped_release lift_gil;
@@ -444,7 +445,9 @@ namespace z5 {
                                    const std::vector<std::size_t> & roiBegin,
                                    const std::vector<std::size_t> & shape,
                                    const int numberOfThreads) {
-        const auto items = splitRawItems(data, regionSize(shape), checkRawDataset(ds));
+        const std::size_t itemSize = checkRawDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
+        const auto items = splitRawItems(data, regionSize(shape), itemSize);
         nb::gil_scoped_release lift_gil;
         const auto view = multiarray::makeView(items.data(), types::ShapeType(shape.begin(), shape.end()));
         multiarray::writeSubarray<std::string>(ds, view, roiBegin.begin(), numberOfThreads);
