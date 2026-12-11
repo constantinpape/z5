@@ -13,6 +13,7 @@ import os
 import struct
 import unittest
 from shutil import rmtree
+from unittest import mock
 
 import numpy as np
 import z5py
@@ -151,6 +152,49 @@ class BytesMixin:
         mixed[0, 0] = 'text'
         with self.assertRaises(TypeError):
             ds[:] = mixed
+
+    def test_non_bytes_items(self):
+        # object arrays with items that aren't bytes get a clear error, and
+        # nothing is written (or created)
+        ds = self._create()
+        ds[:] = DATA
+        for bad in [_object_array([1] * DATA.size, DATA.shape), _object_array([None] * DATA.size, DATA.shape)]:
+            with self.assertRaisesRegex(TypeError, 'Variable-length bytes datasets take bytes data'):
+                ds[:] = bad
+            with self.assertRaisesRegex(TypeError, 'Variable-length bytes datasets take bytes data'):
+                ds.write_subarray((0, 0), bad)
+        with self.assertRaisesRegex(TypeError, 'Variable-length bytes datasets take bytes data'):
+            ds.write_chunk((0, 0), _object_array([b'a', 'b', b'c', b'd'], (2, 2)))
+        self._assert_equal(ds[:], DATA)
+        for bad in [_object_array([1, 2, 3], (3,)), _object_array([b'a', 'b', b'c'], (3,))]:
+            with self.assertRaisesRegex(ValueError, 'Variable-length bytes datasets take bytes data'):
+                self.root.create_dataset('bad_items', data=bad, dtype=bytes, chunks=(2,), compression='raw')
+            self.assertNotIn('bad_items', self.root)
+
+    def test_broadcast(self):
+        # one bytes item is written chunk by chunk, without the items of the region
+        ds = self._create(fillvalue=b'-')
+        with mock.patch.object(z5py.dataset._z5py, 'write_subarray_bytes',
+                               side_effect=AssertionError('broadcast built the region')):
+            ds[:] = b'x\x00'
+            ds[1:, 2:] = np.bytes_(b'y')
+        expected = _object_array([b'x\x00'] * DATA.size, DATA.shape)
+        expected[1:, 2:] = b'y'
+        self._assert_equal(self._open()[:], expected)
+
+    def test_region_dimension_validation(self):
+        ds = self._create()
+        ds[:] = DATA
+        for start in [(0,), (0, 0, 0)]:
+            with self.assertRaises(ValueError):
+                ds.write_subarray(start, DATA[:2, :2])
+            with self.assertRaises(ValueError):
+                ds.read_subarray(start, tuple(s + 2 for s in start))
+            with self.assertRaises(ValueError):
+                z5py._z5py.write_scalar_bytes(ds._impl, list(start), [2, 2], b'x')
+        with self.assertRaises(ValueError):
+            z5py._z5py.read_subarray_bytes(ds._impl, [0, 0], [2])
+        self._assert_equal(ds[:], DATA)
 
     def test_creation(self):
         for i, dtype in enumerate([bytes, 'bytes', np.dtype('S'), 'S']):
