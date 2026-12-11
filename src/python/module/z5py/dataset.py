@@ -41,6 +41,32 @@ def _is_string_dtype(dtype):
     return parsed.kind in ('T', 'O') or (parsed.kind == 'U' and parsed.itemsize == 0)
 
 
+def _string_items(arr, shape=None):
+    """ The items of the text array ``arr`` (rectified to ``shape`` if given) as a
+    flat list of str, in C order.
+
+    Raises:
+        TypeError: if ``arr`` isn't a text array, or is an object array with an
+            item that isn't a str.
+    """
+    if arr.dtype.kind not in ('U', 'T', 'O'):
+        raise TypeError("String datasets take str data, got %s" % arr.dtype)
+    if shape is not None:
+        arr = rectify_shape(arr, shape)
+    items = arr.ravel().tolist()
+    if arr.dtype.kind == 'O':
+        _check_str_items(items)
+    return items
+
+
+def _check_str_items(items):
+    """ Raise a TypeError if one of ``items`` (an iterable) isn't a str. """
+    for item in items:
+        if not isinstance(item, str):
+            raise TypeError("String datasets take str data, got an item of type %s: %r"
+                            % (type(item).__name__, item))
+
+
 def _navigate(file_obj, name):
     """ Navigate from a (root) file to the object with the given (absolute) name.
 
@@ -383,6 +409,13 @@ class Dataset:
             # NOTE In contrast to h5py, we don't do automatic type conversion
             elif np.dtype(dtype) != data.dtype:
                 raise ValueError("Datatype is incompatible with data")
+            if _is_string_dtype(dtype) and data.dtype.kind == 'O':
+                # check the items before the dataset is created, so that a
+                # failed write doesn't leave an empty dataset behind
+                try:
+                    _check_str_items(data.flat)
+                except TypeError as e:
+                    raise ValueError("Datatype is incompatible with data: %s" % e) from None
         else:
             if shape is None:
                 raise TypeError("One of shape or data must be specified")
@@ -605,10 +638,7 @@ class Dataset:
         if isinstance(item, str):
             items = [item] * int(np.prod(shape))
         else:
-            arr = np.asarray(item)
-            if arr.dtype.kind not in ('U', 'T', 'O'):
-                raise TypeError("String datasets take str data, got %s" % arr.dtype)
-            items = rectify_shape(arr, shape).ravel().tolist()
+            items = _string_items(np.asarray(item), shape)
         _z5py.write_subarray_string(self._impl, items, list(start), list(shape),
                                     n_threads=self.n_threads)
 
@@ -903,7 +933,8 @@ class Dataset:
         if self._is_string:
             if varlen:
                 raise ValueError("String datasets have no varlen chunks")
-            _z5py.write_chunk_string(self._impl, chunk_indices, np.asarray(data, dtype=object).ravel().tolist())
+            # as object, so a list keeps trailing NUL characters (a U<n> array drops them)
+            _z5py.write_chunk_string(self._impl, chunk_indices, _string_items(np.asarray(data, dtype=object)))
             return
         _z5py.write_chunk(self._impl, chunk_indices, data, varlen)
 

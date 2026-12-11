@@ -295,6 +295,16 @@ class StringArrayMixin:
         bad[1, 1] = 3
         with self.assertRaises(TypeError):
             ds[:] = bad
+        # object arrays whose items aren't all str get a clear error, and nothing
+        # is written
+        ds[:] = DATA
+        for bad in [np.array([[1] * 5] * 3, dtype=object), np.full(DATA.shape, None, dtype=object),
+                    np.full(DATA.shape, b'x', dtype=object)]:
+            with self.assertRaisesRegex(TypeError, 'String datasets take str data'):
+                ds[:] = bad
+            with self.assertRaisesRegex(TypeError, 'String datasets take str data'):
+                ds.write_subarray((0, 0), bad)
+        self._assert_equal(ds[:], DATA)
 
     def test_creation(self):
         f = z5py.File(self.path, mode='a')
@@ -316,6 +326,12 @@ class StringArrayMixin:
             f.create_dataset('bad_fill', shape=(3,), dtype=str, fillvalue=1)
         with self.assertRaises(ValueError):
             f.create_dataset('bad_data', data=np.zeros(3), dtype=str)
+        # an object array of other items is refused before the dataset is created
+        for dtype in [None, str]:
+            for bad in [np.array([1, 2, 3], dtype=object), np.array(['a', 1, 'b'], dtype=object)]:
+                with self.assertRaisesRegex(ValueError, 'String datasets take str data'):
+                    f.create_dataset('bad_items', data=bad, dtype=dtype, chunks=(2,), compression='raw')
+                self.assertNotIn('bad_items', f)
         # require_dataset matches string data types
         self.assertEqual(f.require_dataset('d0', shape=(3,), dtype=str).dtype, STRING_DTYPE)
         with self.assertRaises(TypeError):
@@ -329,6 +345,14 @@ class StringArrayMixin:
         self.assertEqual(ds[2, 2:4].tolist(), ['a', 'b'])
         with self.assertRaises(RuntimeError):
             ds.write_chunk((0, 0), np.array(['a', 'b', 'c'], dtype=object))
+        with self.assertRaisesRegex(TypeError, 'String datasets take str data'):
+            ds.write_chunk((0, 0), np.array([['a', 1], [None, 'd']], dtype=object))
+        with self.assertRaisesRegex(TypeError, 'String datasets take str data'):
+            ds.write_chunk((0, 0), np.zeros((2, 2)))
+        self.assertIsNone(ds.read_chunk((0, 0)))
+        # a list keeps trailing NUL characters
+        ds.write_chunk((0, 0), [['a\x00', 'b'], ['c', 'd\x00\x00']])
+        self.assertEqual(ds.read_chunk((0, 0)).tolist(), [['a\x00', 'b'], ['c', 'd\x00\x00']])
 
     def test_multithreaded(self):
         data = np.array(['item %i %s' % (i, 'ü' * (i % 7)) for i in range(40 * 30)], dtype=object)
