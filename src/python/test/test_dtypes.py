@@ -559,6 +559,20 @@ class RawMixin(DtypeMixin):
         ds[1, 2:4] = b'xyz'
         self.assertEqual([bytes(v) for v in ds[1, 1:5]], [self.fill, b'xyz', b'xyz', self.fill])
 
+    def test_region_dimension_validation(self):
+        # a start or shape with an entry per dataset dimension is required
+        ds = self._create()
+        data = self._data()
+        ds[:] = data
+        for start in [(0,), (0, 0, 0)]:
+            with self.assertRaises(ValueError):
+                ds.write_subarray(start, data[:2, :2])
+            with self.assertRaises(ValueError):
+                ds.read_subarray(start, tuple(s + 2 for s in start))
+        with self.assertRaises(ValueError):
+            z5py._z5py.read_subarray_raw(ds._impl, [0, 0], [2])
+        self.assert_same(ds[:], data)
+
 
 class RawV3Mixin(V3Mixin, RawMixin):
 
