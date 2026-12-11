@@ -295,6 +295,24 @@ class StringArrayMixin:
             expected[1:, 1:] = 'z'
             self._assert_equal(self._open('sharded')[:], expected)
 
+    def test_region_dimension_validation(self):
+        # a start or shape with an entry per dataset dimension is required
+        ds = self._create()
+        ds[:] = DATA
+        block = np.array([['a', 'b'], ['c', 'd']], dtype=object)
+        for start in [(0,), (0, 0, 0)]:
+            with self.assertRaises(ValueError):
+                ds.write_subarray(start, block)
+            with self.assertRaises(ValueError):
+                ds.read_subarray(start, tuple(s + 2 for s in start))
+            with self.assertRaises(ValueError):
+                z5py._z5py.write_scalar_string(ds._impl, list(start), [2, 2], 'x')
+        with self.assertRaises(ValueError):
+            z5py._z5py.write_scalar_string(ds._impl, [0, 0], [2], 'x')
+        with self.assertRaises(ValueError):
+            z5py._z5py.read_subarray_string(ds._impl, [0, 0], [2])
+        self._assert_equal(ds[:], DATA)
+
     def test_fill_chunks_not_stored(self):
         ds = self._create(fillvalue='-')
         ds[:] = np.full(DATA.shape, '-', dtype=object)

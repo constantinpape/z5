@@ -50,11 +50,30 @@ namespace z5 {
     }
 
 
+    // The region arguments of the subarray functions must have one entry per
+    // dimension of the dataset: the multiarray functions read ds.dimension()
+    // entries from them (reading past the end otherwise).
+    inline void checkRegion(const Dataset & ds, const std::vector<std::size_t> & roiBegin,
+                            const std::size_t regionDims, const char * region) {
+        const std::size_t dim = ds.dimension();
+        if(roiBegin.size() != dim) {
+            throw nb::value_error(("z5: roi_begin has " + std::to_string(roiBegin.size()) +
+                                   " entries for a dataset with " + std::to_string(dim) +
+                                   " dimensions").c_str());
+        }
+        if(regionDims != dim) {
+            throw nb::value_error(("z5: " + std::string(region) + " has " + std::to_string(regionDims) +
+                                   " dimensions for a dataset with " + std::to_string(dim)).c_str());
+        }
+    }
+
+
     template<class T>
     inline void writePySubarray(const Dataset & ds,
                                 const nb::ndarray<nb::numpy, const T, nb::c_contig> in,
                                 const std::vector<std::size_t> & roiBegin,
                                 const int numberOfThreads) {
+        checkRegion(ds, roiBegin, in.ndim(), "the data");
         const auto view = constViewFromArray<T>(in);
         multiarray::writeSubarray<T>(ds, view, roiBegin.begin(), numberOfThreads);
     }
@@ -65,6 +84,7 @@ namespace z5 {
                                nb::ndarray<nb::numpy, T, nb::c_contig> out,
                                const std::vector<std::size_t> & roiBegin,
                                const int numberOfThreads) {
+        checkRegion(ds, roiBegin, out.ndim(), "the output array");
         const auto view = viewFromArray<T>(out);
         multiarray::readSubarray<T>(ds, view, roiBegin.begin(), numberOfThreads);
     }
@@ -76,6 +96,7 @@ namespace z5 {
                               const std::vector<std::size_t> & roiShape,
                               const T val,
                               const int numberOfThreads) {
+        checkRegion(ds, roiBegin, roiShape.size(), "the shape");
         multiarray::writeScalar<T>(ds, roiBegin.begin(), roiShape.begin(), val, numberOfThreads);
     }
 
@@ -192,6 +213,7 @@ namespace z5 {
                                                          const std::vector<std::size_t> & shape,
                                                          const int numberOfThreads) {
         checkStringDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
         const std::size_t size = std::accumulate(shape.begin(), shape.end(), std::size_t(1),
                                                  std::multiplies<std::size_t>());
         std::vector<std::string> out(size);
@@ -210,6 +232,7 @@ namespace z5 {
                                       const std::vector<std::size_t> & shape,
                                       const int numberOfThreads) {
         checkStringDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
         const std::size_t size = std::accumulate(shape.begin(), shape.end(), std::size_t(1),
                                                  std::multiplies<std::size_t>());
         if(items.size() != size) {
@@ -229,6 +252,7 @@ namespace z5 {
                                     const std::string & val,
                                     const int numberOfThreads) {
         checkStringDataset(ds);
+        checkRegion(ds, roiBegin, shape.size(), "the shape");
         multiarray::writeScalar<std::string>(ds, roiBegin.begin(), shape.begin(), val, numberOfThreads);
     }
 
