@@ -219,8 +219,10 @@ class Group(Mapping):
             name (str): name of the new dataset.
             shape (tuple): shape of the new dataset. If no shape is given,
                 the ``data`` argument must be given. (default: None).
-            dtype (str or np.dtpye): datatype of the new dataset. If no dtype is given,
-                the ``data`` argument must be given (default: None).
+            dtype (str or np.dtype): datatype of the new dataset. If no dtype is given,
+                the ``data`` argument must be given. ``str`` (or numpy's StringDType, or
+                object) makes a variable-length string dataset (zarr only), stored as
+                zarr-python stores ``str`` arrays. ``bool`` is zarr only too (default: None).
             data (np.ndarray): data used to infer shape, dtype and fill the dataset
                 upon creation (default: None).
             chunks (tuple): chunk sizes of the new dataset. If no chunks are given,
@@ -235,7 +237,8 @@ class Group(Mapping):
                 kept exactly in the dataset's dtype (only zarr) (default: 0). It is not
                 cast: a value the dtype can't hold (e.g. ``np.int64(300)`` for int8)
                 raises ValueError, and a non-integral one for an integer dtype is
-                refused in zarr v3 and truncated in zarr v2.
+                refused in zarr v3 and truncated in zarr v2. A bool dataset takes
+                only True / False or 0 / 1.
             n_threads (int): number of threads used for chunk I/O (default: 1).
             shards (tuple): shard shape, a multiple of ``chunks``; enables the
                 ``sharding_indexed`` codec (only zarr v3) (default: None).
