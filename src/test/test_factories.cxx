@@ -4,6 +4,7 @@
 #include "gtest/gtest.h"
 
 #include "z5/factory.hxx"
+#include "z5/multiarray/array_access.hxx"
 
 #define SIZE 10*10*10
 
@@ -181,6 +182,217 @@ namespace z5 {
                                    types::ShapeType({100, 100, 100}),
                                    types::ShapeType({10, 10, 10}),
                                    bad), std::runtime_error);
+    }
+
+
+    // variable-length strings through the factory and the sub-array IO
+    TEST_F(FactoryTest, CreateStringDataset) {
+        for(const int zarrFormat : {2, 3}) {
+            fs::path p = tmp / ("strings" + std::to_string(zarrFormat) + ".zr");
+            z5::filesystem::handle::File file(p);
+            z5::createFile(file, true, zarrFormat);
+
+            DatasetOptions options;
+            options.zarrFormat = zarrFormat;
+            options.compressor = "zlib";
+            options.fillValue = std::string("-");
+            auto ds = createDataset(file, "s", "string", types::ShapeType({3, 5}),
+                                    types::ShapeType({2, 2}), options);
+            ASSERT_EQ(ds->getDtype(), types::vlen_utf8);
+            std::string fill;
+            ds->getFillValue(&fill);
+            ASSERT_EQ(fill, "-");
+
+            std::vector<std::string> in{"a", "", "h\xc3\xa9", std::string(1000, 'x'), "e", "f"};
+            const types::ShapeType offset({1, 2});
+            multiarray::writeSubarray<std::string>(*ds, multiarray::makeView(in.data(), types::ShapeType({2, 3})),
+                                                   offset.begin());
+
+            auto reopened = openDataset(file, "s");
+            std::vector<std::string> out(15);
+            const types::ShapeType zero({0, 0});
+            multiarray::readSubarray<std::string>(*reopened, multiarray::makeView(out.data(), types::ShapeType({3, 5})),
+                                                  zero.begin());
+            const std::vector<std::string> expected{"-", "-", "-", "-", "-",
+                                                    "-", "-", "a", "", "h\xc3\xa9",
+                                                    "-", "-", std::string(1000, 'x'), "e", "f"};
+            ASSERT_EQ(out, expected);
+
+            // a numeric request on a string dataset is refused
+            std::vector<int> wrong(15);
+            ASSERT_THROW(multiarray::readSubarray<int>(*reopened, multiarray::makeView(wrong.data(), types::ShapeType({3, 5})),
+                                                       zero.begin()), std::runtime_error);
+        }
+
+        // n5 has no such type; numeric fill values other than 0 are refused
+        fs::path p = tmp / "strings.n5";
+        z5::filesystem::handle::File n5(p);
+        z5::createFile(n5, false);
+        DatasetOptions plain;
+        ASSERT_THROW(createDataset(n5, "s", "string", types::ShapeType({3}), types::ShapeType({2}), plain),
+                     std::runtime_error);
+        fs::path p2 = tmp / "strings_fill.zr";
+        z5::filesystem::handle::File zr(p2);
+        z5::createFile(zr, true, 3);
+        DatasetOptions badFill;
+        badFill.zarrFormat = 3;
+        badFill.fillValue = 1.;
+        ASSERT_THROW(createDataset(zr, "s", "string", types::ShapeType({3}), types::ShapeType({2}), badFill),
+                     std::runtime_error);
+    }
+
+
+    // bool datasets hold uint8_t elements, 0 or 1; the fill value is a JSON bool
+    TEST_F(FactoryTest, CreateBoolDataset) {
+        for(const int zarrFormat : {2, 3}) {
+            fs::path p = tmp / ("bool" + std::to_string(zarrFormat) + ".zr");
+            z5::filesystem::handle::File file(p);
+            z5::createFile(file, true, zarrFormat);
+
+            DatasetOptions options;
+            options.zarrFormat = zarrFormat;
+            options.fillValue = true;
+            auto ds = createDataset(file, "b", "bool", types::ShapeType({3, 5}),
+                                    types::ShapeType({2, 2}), options);
+            ASSERT_EQ(ds->getDtype(), types::boolean);
+            uint8_t fill = 0;
+            ds->getFillValue(&fill);
+            ASSERT_EQ(fill, 1);
+
+            std::vector<uint8_t> in{0, 1, 0, 0, 1, 0};
+            const types::ShapeType offset({1, 2});
+            multiarray::writeSubarray<uint8_t>(*ds, multiarray::makeView(in.data(), types::ShapeType({2, 3})),
+                                               offset.begin());
+            auto reopened = openDataset(file, "b");
+            std::vector<uint8_t> out(15);
+            const types::ShapeType zero({0, 0});
+            multiarray::readSubarray<uint8_t>(*reopened, multiarray::makeView(out.data(), types::ShapeType({3, 5})),
+                                              zero.begin());
+            ASSERT_EQ(out, std::vector<uint8_t>({1, 1, 1, 1, 1,
+                                                 1, 1, 0, 1, 0,
+                                                 1, 1, 0, 1, 0}));
+
+            DatasetMetadata meta;
+            filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
+            nlohmann::json j;
+            meta.toJson(j);
+            ASSERT_EQ(j["fill_value"], nlohmann::json(true));
+            ASSERT_EQ(zarrFormat == 3 ? j["data_type"] : j["dtype"], zarrFormat == 3 ? "bool" : "|b1");
+
+            // only 0 and 1 are bool values
+            DatasetOptions bad;
+            bad.zarrFormat = zarrFormat;
+            bad.fillValue = int64_t(2);
+            ASSERT_THROW(createDataset(file, "bad", "bool", types::ShapeType({3}), types::ShapeType({2}), bad),
+                         std::runtime_error);
+        }
+
+        // fill_value parsing: zarr v3 takes only true / false, v2 also null, 0 and 1
+        ASSERT_EQ(types::fillValueFromJson(false, types::boolean, 3), types::FillValue(false));
+        ASSERT_THROW(types::fillValueFromJson(1, types::boolean, 3), std::runtime_error);
+        ASSERT_THROW(types::fillValueFromJson(nullptr, types::boolean, 3), std::runtime_error);
+        ASSERT_EQ(types::fillValueFromJson(nullptr, types::boolean, 2), types::FillValue(false));
+        ASSERT_EQ(types::fillValueFromJson(1, types::boolean, 2), types::FillValue(true));
+        ASSERT_THROW(types::fillValueFromJson(2, types::boolean, 2), std::runtime_error);
+
+        // n5 has no bool type
+        fs::path p = tmp / "bool.n5";
+        z5::filesystem::handle::File n5(p);
+        z5::createFile(n5, false);
+        ASSERT_THROW(createDataset(n5, "b", "bool", types::ShapeType({3}), types::ShapeType({2}), DatasetOptions()),
+                     std::runtime_error);
+    }
+
+
+    // float16 datasets hold uint16_t elements, the half-precision bits
+    TEST_F(FactoryTest, CreateFloat16Dataset) {
+        for(const int zarrFormat : {2, 3}) {
+            fs::path p = tmp / ("half" + std::to_string(zarrFormat) + ".zr");
+            z5::filesystem::handle::File file(p);
+            z5::createFile(file, true, zarrFormat);
+
+            DatasetOptions options;
+            options.zarrFormat = zarrFormat;
+            options.fillValue = -2.5;
+            auto ds = createDataset(file, "h", "float16", types::ShapeType({4}), types::ShapeType({2}), options);
+            ASSERT_EQ(ds->getDtype(), types::float16);
+            uint16_t fill = 0;
+            ds->getFillValue(&fill);
+            ASSERT_EQ(fill, 0xc100);
+
+            const std::vector<uint16_t> in{0x3c00, 0x7c00, 0x0001};
+            const types::ShapeType offset({1});
+            multiarray::writeSubarray<uint16_t>(*ds, multiarray::makeView(in.data(), types::ShapeType({3})),
+                                                offset.begin());
+            std::vector<uint16_t> out(4);
+            const types::ShapeType zero({0});
+            multiarray::readSubarray<uint16_t>(*openDataset(file, "h"),
+                                               multiarray::makeView(out.data(), types::ShapeType({4})), zero.begin());
+            ASSERT_EQ(out, std::vector<uint16_t>({0xc100, 0x3c00, 0x7c00, 0x0001}));
+        }
+
+        // a zarr v3 hex fill value has four digits
+        ASSERT_EQ(types::fillValueFromJson("0x3c00", types::float16, 3), types::FillValue(1.));
+        ASSERT_THROW(types::fillValueFromJson("0x3c", types::float16, 3), std::runtime_error);
+
+        fs::path p = tmp / "half.n5";
+        z5::filesystem::handle::File n5(p);
+        z5::createFile(n5, false);
+        ASSERT_THROW(createDataset(n5, "h", "float16", types::ShapeType({3}), types::ShapeType({2}), DatasetOptions()),
+                     std::runtime_error);
+    }
+
+
+    // complex datasets, plain and sharded; the fill value is [real, imag]
+    TEST_F(FactoryTest, CreateComplexDataset) {
+        for(const bool sharded : {false, true}) {
+            fs::path p = tmp / (sharded ? "complex_sharded.zr" : "complex.zr");
+            z5::filesystem::handle::File file(p);
+            z5::createFile(file, true, 3);
+
+            DatasetOptions options;
+            options.zarrFormat = 3;
+            options.fillValue = std::complex<double>(1.5, -2.);
+            if(sharded) {
+                options.shardShape = types::ShapeType({4});
+            }
+            auto ds = createDataset(file, "c", "complex64", types::ShapeType({6}), types::ShapeType({2}), options);
+            ASSERT_EQ(ds->getDtype(), types::complex64);
+            ASSERT_EQ(ds->isSharded(), sharded);
+            std::complex<float> fill;
+            ds->getFillValue(&fill);
+            ASSERT_EQ(fill, std::complex<float>(1.5f, -2.f));
+
+            const std::vector<std::complex<float>> in{{1.f, 2.f}, {0.f, -3.f}, {4.f, 0.f}};
+            const types::ShapeType offset({1});
+            multiarray::writeSubarray<std::complex<float>>(*ds, multiarray::makeView(in.data(), types::ShapeType({3})),
+                                                           offset.begin());
+            std::vector<std::complex<float>> out(6);
+            const types::ShapeType zero({0});
+            multiarray::readSubarray<std::complex<float>>(*openDataset(file, "c"),
+                                                          multiarray::makeView(out.data(), types::ShapeType({6})),
+                                                          zero.begin());
+            const std::complex<float> f(1.5f, -2.f);
+            ASSERT_EQ(out, std::vector<std::complex<float>>({f, {1.f, 2.f}, {0.f, -3.f}, {4.f, 0.f}, f, f}));
+
+            DatasetMetadata meta;
+            filesystem::readMetadata(filesystem::handle::Dataset(ds->path(), ds->mode()), meta);
+            nlohmann::json j;
+            meta.toJson(j);
+            ASSERT_EQ(j["fill_value"], nlohmann::json::array({1.5, -2.}));
+            ASSERT_EQ(j["data_type"], "complex64");
+        }
+
+        // fill_value parsing: zarr v3 takes only [real, imag], v2 also a number
+        ASSERT_EQ(types::fillValueFromJson(nlohmann::json::array({"NaN", 2}), types::complex128, 3).index(), 5u);
+        ASSERT_EQ(types::fillValueFromJson(nlohmann::json::array({"0x3f800000", 0}), types::complex64, 3),
+                  types::FillValue(std::complex<double>(1., 0.)));
+        ASSERT_THROW(types::fillValueFromJson(1., types::complex64, 3), std::runtime_error);
+        ASSERT_THROW(types::fillValueFromJson(nlohmann::json::array({1}), types::complex64, 3), std::runtime_error);
+        ASSERT_EQ(types::fillValueFromJson(2., types::complex64, 2), types::FillValue(std::complex<double>(2., 0.)));
+        // a complex fill value is refused for a real type
+        ASSERT_THROW(types::normalizeFillValue(std::complex<double>(1., 1.), types::float32, false),
+                     std::runtime_error);
     }
 
 

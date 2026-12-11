@@ -49,6 +49,21 @@ namespace util {
     };
 
 
+    // reverse the byte order of `n` elements for a big-endian ``bytes`` codec,
+    // which swaps each part of a complex number on its own
+    template<class T>
+    inline void reverseElementBytes(T * data, const std::size_t n) {
+        if constexpr(types::isComplexType<T>) {
+            using U = typename T::value_type;
+            // std::complex<U> is laid out as U[2]
+            U * parts = reinterpret_cast<U *>(data);
+            util::reverseEndiannessInplace<U>(parts, parts + 2 * n);
+        } else {
+            util::reverseEndiannessInplace<T>(data, data + n);
+        }
+    }
+
+
     // encode `n` logical chunk elements to the stored element order. Returns
     // `dataIn` for the identity, else `tmp` holding the encoded elements.
     template<class T>
@@ -67,7 +82,7 @@ namespace util {
             tmp.assign(dataIn, dataIn + n);
         }
         if(codecs.reverseBytes && sizeof(T) > 1) {
-            util::reverseEndiannessInplace<T>(tmp.begin(), tmp.end());
+            reverseElementBytes(tmp.data(), n);
         }
         return tmp.data();
     }
@@ -77,7 +92,7 @@ namespace util {
     template<class T>
     inline void decodeElements(T * data, const std::size_t n, const ArrayCodecs & codecs) {
         if(codecs.reverseBytes && sizeof(T) > 1) {
-            util::reverseEndiannessInplace<T>(data, data + n);
+            reverseElementBytes(data, n);
         }
         if(!codecs.order.empty()) {
             codecs.checkSize(n);
@@ -92,7 +107,14 @@ namespace util {
     template<class T, class COMPRESSOR>
     inline void compress(const T * dataIn, const std::size_t dataSize, std::vector<char> & buffer, const COMPRESSOR & compressor) {
         if constexpr(isVlenElement<T>) {
-            throw std::runtime_error("z5: writing variable-length string chunks is not supported yet");
+            // variable-length items: frame them as one byte stream, then compress it
+            std::vector<char> encoded;
+            encodeVlen(dataIn, dataSize, encoded);
+            if(compressor->isRaw()) {
+                buffer.swap(encoded);
+            } else {
+                compressor->compress(encoded.data(), buffer, encoded.size());
+            }
         } else if(compressor->isRaw()) {
             // raw compression (no compression and no codec chain): bypass the
             // compression step but copy the data
@@ -181,7 +203,7 @@ namespace util {
                                const void * dataIn,
                                std::vector<char> & buffer,
                                const COMPRESSOR & compressor,
-                               const T fillValue,
+                               const T & fillValue,
                                const bool isVarlen=false,
                                const std::size_t varSize=0,
                                const ArrayCodecs & arrayCodecs=ArrayCodecs()) {
@@ -198,10 +220,10 @@ namespace util {
         // check if the chunk is empty (i.e. all fillvalue) and if so don't write it
         // this does not apply if we have a varlen dataset for which the fillvalue is not defined
         if(!isVarlen) {
-            // we need the temporary reference to capture in the lambda
+            // by reference: the elements can be strings
             const bool isEmpty = std::all_of(static_cast<const T*>(dataIn),
                                              static_cast<const T*>(dataIn) + chunkSize,
-                                             [fillValue](const T val){return val == fillValue;});
+                                             [&fillValue](const T & val){return val == fillValue;});
             // return false if the chunk is empty
             if(isEmpty) {
                 return false;
