@@ -188,7 +188,7 @@ namespace util {
                                const void * dataIn,
                                std::vector<char> & buffer,
                                const COMPRESSOR & compressor,
-                               const T fillValue,
+                               const T & fillValue,
                                const bool isVarlen=false,
                                const std::size_t varSize=0,
                                const ArrayCodecs & arrayCodecs=ArrayCodecs()) {
@@ -205,10 +205,10 @@ namespace util {
         // check if the chunk is empty (i.e. all fillvalue) and if so don't write it
         // this does not apply if we have a varlen dataset for which the fillvalue is not defined
         if(!isVarlen) {
-            // we need the temporary reference to capture in the lambda
+            // by reference: the elements can be strings
             const bool isEmpty = std::all_of(static_cast<const T*>(dataIn),
                                              static_cast<const T*>(dataIn) + chunkSize,
-                                             [fillValue](const T val){return val == fillValue;});
+                                             [&fillValue](const T & val){return val == fillValue;});
             // return false if the chunk is empty
             if(isEmpty) {
                 return false;
