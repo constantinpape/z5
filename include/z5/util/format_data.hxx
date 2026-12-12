@@ -92,7 +92,14 @@ namespace util {
     template<class T, class COMPRESSOR>
     inline void compress(const T * dataIn, const std::size_t dataSize, std::vector<char> & buffer, const COMPRESSOR & compressor) {
         if constexpr(isVlenElement<T>) {
-            throw std::runtime_error("z5: writing variable-length string chunks is not supported yet");
+            // variable-length items: frame them as one byte stream, then compress it
+            std::vector<char> encoded;
+            encodeVlen(dataIn, dataSize, encoded);
+            if(compressor->isRaw()) {
+                buffer.swap(encoded);
+            } else {
+                compressor->compress(encoded.data(), buffer, encoded.size());
+            }
         } else if(compressor->isRaw()) {
             // raw compression (no compression and no codec chain): bypass the
             // compression step but copy the data
@@ -181,7 +188,7 @@ namespace util {
                                const void * dataIn,
                                std::vector<char> & buffer,
                                const COMPRESSOR & compressor,
-                               const T fillValue,
+                               const T & fillValue,
                                const bool isVarlen=false,
                                const std::size_t varSize=0,
                                const ArrayCodecs & arrayCodecs=ArrayCodecs()) {
@@ -198,10 +205,10 @@ namespace util {
         // check if the chunk is empty (i.e. all fillvalue) and if so don't write it
         // this does not apply if we have a varlen dataset for which the fillvalue is not defined
         if(!isVarlen) {
-            // we need the temporary reference to capture in the lambda
+            // by reference: the elements can be strings
             const bool isEmpty = std::all_of(static_cast<const T*>(dataIn),
                                              static_cast<const T*>(dataIn) + chunkSize,
-                                             [fillValue](const T val){return val == fillValue;});
+                                             [&fillValue](const T & val){return val == fillValue;});
             // return false if the chunk is empty
             if(isEmpty) {
                 return false;

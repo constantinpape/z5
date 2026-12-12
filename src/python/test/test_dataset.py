@@ -328,6 +328,26 @@ class DatasetTestMixin(ABC):
         with self.assertRaises((TypeError, RuntimeError)):
             ds.write_chunk((0, 0), np.zeros((2, 2), dtype='float64'))
 
+    def test_region_dimension_validation(self):
+        # regression: a start (or shape) with fewer entries than the dataset has
+        # dimensions was accepted, and C++ read past the end of it
+        ds = self.root_file.create_dataset('test_region_val', dtype='int32',
+                                           shape=(4, 6), chunks=(2, 3),
+                                           compression='raw')
+        ds[:] = 1
+        for start in [(0,), (0, 0, 0)]:
+            with self.assertRaises(ValueError):
+                ds.write_subarray(start, np.zeros((2, 2), dtype='int32'))
+            with self.assertRaises(ValueError):
+                ds.read_subarray(start, tuple(s + 2 for s in start))
+            with self.assertRaises(ValueError):
+                z5py._z5py.read_subarray(ds._impl, np.empty((2, 2), dtype='int32'), list(start))
+            with self.assertRaises(ValueError):
+                z5py._z5py.write_scalar(ds._impl, list(start), [2, 2], 5, 'int32', 1)
+        with self.assertRaises(ValueError):
+            z5py._z5py.write_scalar(ds._impl, [0, 0], [2], 5, 'int32', 1)
+        self.assertTrue((ds[:] == 1).all())
+
     def test_readwrite_chunk_edge(self):
         # regression: zarr stores edge chunks at the full chunk shape, but
         # read_chunk allocated only the clipped shape (heap overflow on read)

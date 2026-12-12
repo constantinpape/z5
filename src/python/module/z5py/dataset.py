@@ -27,6 +27,46 @@ STRING_DTYPE = (np.dtypes.StringDType() if hasattr(getattr(np, 'dtypes', None), 
                 else np.dtype(object))
 
 
+def _is_string_dtype(dtype):
+    """ True if ``dtype`` asks for a variable-length string dataset: ``str``,
+    numpy's StringDType or object. A fixed-length ``U<n>`` is not one (zarr-python
+    stores those as fixed-length strings).
+    """
+    if dtype is str:
+        return True
+    try:
+        parsed = np.dtype(dtype)
+    except TypeError:
+        return False
+    return parsed.kind in ('T', 'O') or (parsed.kind == 'U' and parsed.itemsize == 0)
+
+
+def _string_items(arr, shape=None):
+    """ The items of the text array ``arr`` (rectified to ``shape`` if given) as a
+    flat list of str, in C order.
+
+    Raises:
+        TypeError: if ``arr`` isn't a text array, or is an object array with an
+            item that isn't a str.
+    """
+    if arr.dtype.kind not in ('U', 'T', 'O'):
+        raise TypeError("String datasets take str data, got %s" % arr.dtype)
+    if shape is not None:
+        arr = rectify_shape(arr, shape)
+    items = arr.ravel().tolist()
+    if arr.dtype.kind == 'O':
+        _check_str_items(items)
+    return items
+
+
+def _check_str_items(items):
+    """ Raise a TypeError if one of ``items`` (an iterable) isn't a str. """
+    for item in items:
+        if not isinstance(item, str):
+            raise TypeError("String datasets take str data, got an item of type %s: %r"
+                            % (type(item).__name__, item))
+
+
 def _navigate(file_obj, name):
     """ Navigate from a (root) file to the object with the given (absolute) name.
 
@@ -270,7 +310,11 @@ class Dataset:
                     raise TypeError("Chunks do not match (existing (%s) vs new (%s))" % (', '.join(map(str, ds.chunks)),
                                                                                          ', '.join(map(str, chunks))))
             if dtype is not None:
-                if np.dtype(dtype) != ds.dtype:
+                if ds._is_string or _is_string_dtype(dtype):
+                    if ds._is_string != _is_string_dtype(dtype):
+                        raise TypeError("Datatypes do not match (existing %s vs new %s)"
+                                        % (str(ds.dtype), str(dtype)))
+                elif np.dtype(dtype) != ds.dtype:
                     raise TypeError("Datatypes do not match (existing %s vs new %s)" % (str(ds.dtype), str(dtype)))
             return ds
 
@@ -358,9 +402,20 @@ class Dataset:
                 raise ValueError("Shape is incompatible with data")
             if dtype is None:
                 dtype = data.dtype
+            elif _is_string_dtype(dtype):
+                # any numpy text array can fill a string dataset
+                if data.dtype.kind not in ('U', 'T', 'O'):
+                    raise ValueError("Datatype is incompatible with data")
             # NOTE In contrast to h5py, we don't do automatic type conversion
             elif np.dtype(dtype) != data.dtype:
                 raise ValueError("Datatype is incompatible with data")
+            if _is_string_dtype(dtype) and data.dtype.kind == 'O':
+                # check the items before the dataset is created, so that a
+                # failed write doesn't leave an empty dataset behind
+                try:
+                    _check_str_items(data.flat)
+                except TypeError as e:
+                    raise ValueError("Datatype is incompatible with data: %s" % e) from None
         else:
             if shape is None:
                 raise TypeError("One of shape or data must be specified")
@@ -368,7 +423,8 @@ class Dataset:
             # as default data type, but require a data type if no data is given
             if dtype is None:
                 raise TypeError("One of dtype or data must be specified")
-        parsed_dtype = np.dtype(dtype)
+        is_string = _is_string_dtype(dtype)
+        parsed_dtype = STRING_DTYPE if is_string else np.dtype(dtype)
 
         # get default chunks if necessary
         # NOTE in contrast to h5py, datasets are chunked
@@ -383,9 +439,25 @@ class Dataset:
         chunks = tuple(min(ch, sh) for ch, sh in zip(chunks, shape))
         is_zarr = ghandle.is_zarr()
 
-        if parsed_dtype not in cls._dtype_dict:
-            raise ValueError("Invalid data type {} for dataset".format(repr(dtype)))
-        fillvalue = cls._fill_value_scalar(fillvalue, parsed_dtype)
+        if is_string:
+            dtype_name = 'string'
+            if not is_zarr:
+                raise ValueError("String datasets are only supported for zarr")
+            if transpose_order is not None:
+                raise ValueError("transpose_order is not supported for string datasets")
+            # the numeric default 0 means the empty string
+            if isinstance(fillvalue, numbers.Number) and fillvalue == 0:
+                fillvalue = ''
+            if not isinstance(fillvalue, str):
+                raise ValueError("The fill value of a string dataset must be a str, got %r" % (fillvalue,))
+        else:
+            if parsed_dtype.kind == 'U':
+                raise ValueError("Fixed-length string data type {} is not supported; use dtype=str for "
+                                 "variable-length strings".format(repr(dtype)))
+            if parsed_dtype not in cls._dtype_dict:
+                raise ValueError("Invalid data type {} for dataset".format(repr(dtype)))
+            dtype_name = cls._dtype_dict[parsed_dtype]
+            fillvalue = cls._fill_value_scalar(fillvalue, parsed_dtype)
 
         if shards is not None and not (is_zarr and zarr_format == 3):
             raise ValueError("Sharding is only supported for zarr v3 datasets")
@@ -424,7 +496,7 @@ class Dataset:
             shards_arg = list(shards) if shards is not None else []
             names_arg = list(dimension_names) if dimension_names is not None else []
             transpose_arg = [int(axis) for axis in transpose_order] if transpose_order is not None else []
-            impl = _z5py.create_dataset(ghandle, name, cls._dtype_dict[parsed_dtype],
+            impl = _z5py.create_dataset(ghandle, name, dtype_name,
                                         shape, chunks, compression, copts, fillvalue,
                                         separator, 3, shards_arg, chunk_key_encoding,
                                         names_arg, transpose_arg, bool(crc32c))
@@ -447,7 +519,7 @@ class Dataset:
 
             # convert the copts to json parseable string
             copts = json.dumps(copts)
-            impl = _z5py.create_dataset(ghandle, name, cls._dtype_dict[parsed_dtype],
+            impl = _z5py.create_dataset(ghandle, name, dtype_name,
                                         shape, chunks, compression, copts, fillvalue,
                                         dimension_separator)
 
@@ -560,9 +632,16 @@ class Dataset:
                                            n_threads=self.n_threads)
         return np.array(items, dtype=STRING_DTYPE).reshape(shape)
 
-    def _check_writable_type(self):
-        if self._is_string:
-            raise TypeError("Writing string datasets is not supported yet")
+    def _write_strings(self, start, shape, item):
+        """ Write ``item`` (a str, broadcast, or a text array of ``shape``) to a
+        string dataset at ``start``. """
+        if isinstance(item, str):
+            # broadcast chunk by chunk, without a list for the whole region
+            _z5py.write_scalar_string(self._impl, list(start), list(shape), item,
+                                      n_threads=self.n_threads)
+            return
+        _z5py.write_subarray_string(self._impl, _string_items(np.asarray(item), shape), list(start),
+                                    list(shape), n_threads=self.n_threads)
 
     @property
     def chunks_per_dimension(self):
@@ -711,9 +790,11 @@ class Dataset:
             index (int, slice, ellipsis or tuple): the region to write to.
             item (scalar or np.ndarray): the value(s) to write.
         """
-        self._check_writable_type()
         roi_begin, shape, _ = self.index_to_roi(index)
         if 0 in shape:
+            return
+        if self._is_string:
+            self._write_strings(roi_begin, shape, item)
             return
 
         # broadcast scalar
@@ -796,7 +877,10 @@ class Dataset:
             start (tuple): offset of the roi to write.
             data (np.ndarray): data to write; shape determines the roi shape.
         """
-        self._check_writable_type()
+        if self._is_string:
+            data = np.asarray(data)
+            self._write_strings(start, data.shape, data)
+            return
         _z5py.write_subarray(self._impl,
                              np.require(data, requirements='C'),
                              list(start),
@@ -847,7 +931,12 @@ class Dataset:
         """
         if self.is_zarr and varlen:
             raise RuntimeError("Varlength chunks are not supported in zarr")
-        self._check_writable_type()
+        if self._is_string:
+            if varlen:
+                raise ValueError("String datasets have no varlen chunks")
+            # as object, so a list keeps trailing NUL characters (a U<n> array drops them)
+            _z5py.write_chunk_string(self._impl, chunk_indices, _string_items(np.asarray(data, dtype=object)))
+            return
         _z5py.write_chunk(self._impl, chunk_indices, data, varlen)
 
     def read_chunk(self, chunk_indices):

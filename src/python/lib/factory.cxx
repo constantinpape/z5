@@ -37,7 +37,8 @@ namespace z5 {
                 DatasetOptions options;
                 options.compressor = compression;
                 types::jsonToCompressionType(nlohmann::json::parse(copts), options.compressionOptions);
-                // z5py passes the fill value as an exact Python int or float; whether
+                // z5py passes the fill value as an exact Python int or float (a str for
+                // a string dataset); whether
                 // it fits the data type is decided here, as for the C++ API
                 // (createDatasetMetadata normalizes it the same way), and an
                 // invalid one is a ValueError
