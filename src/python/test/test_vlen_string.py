@@ -349,6 +349,19 @@ class StringArrayMixin:
                 ds.write_subarray((0, 0), bad)
         self._assert_equal(ds[:], DATA)
 
+    def test_list_keeps_trailing_nuls(self):
+        # lists go through object arrays: a U array would drop trailing NULs
+        ds = self._create()
+        ds[0, :] = ['a\x00', 'b', '\x00\x00', '', 'é\x00']
+        ds.write_subarray((1, 0), [['c\x00', 'd'], ['e', 'f\x00\x00']])
+        ds[2, 3:] = ('g\x00', 'h')
+        self.assertEqual(ds[0].tolist(), ['a\x00', 'b', '\x00\x00', '', 'é\x00'])
+        self.assertEqual(ds[1:3, :2].tolist(), [['c\x00', 'd'], ['e', 'f\x00\x00']])
+        self.assertEqual(ds[2, 3:].tolist(), ['g\x00', 'h'])
+        # a list with an item that isn't str is still refused
+        with self.assertRaisesRegex(TypeError, 'String datasets take str data'):
+            ds[0, :] = ['a', b'b', 'c', 'd', 'e']
+
     def test_creation(self):
         f = z5py.File(self.path, mode='a')
         for i, dtype in enumerate([str, 'str', STRING_DTYPE, object, np.dtype('U')]):

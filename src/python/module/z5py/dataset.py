@@ -81,6 +81,14 @@ def _vlen_items(arr, vlen, shape=None):
     return items
 
 
+def _vlen_array(data):
+    """ ``data`` as an array for a variable-length write. Lists and tuples become
+    object arrays: numpy's ``S`` / ``U`` arrays drop trailing NULs. """
+    if isinstance(data, (list, tuple)):
+        return np.asarray(data, dtype=object)
+    return np.asarray(data)
+
+
 def _check_vlen_items(items, vlen):
     """ Raise a TypeError if one of ``items`` (an iterable) isn't an item of the
     variable-length kind ``vlen`` (a str for strings, bytes for bytes). """
@@ -677,7 +685,7 @@ class Dataset:
             getattr(_z5py, 'write_scalar_' + suffix)(self._impl, list(start), list(shape), item,
                                                      n_threads=self.n_threads)
             return
-        getattr(_z5py, 'write_subarray_' + suffix)(self._impl, _vlen_items(np.asarray(item), self._vlen, shape),
+        getattr(_z5py, 'write_subarray_' + suffix)(self._impl, _vlen_items(_vlen_array(item), self._vlen, shape),
                                                    list(start), list(shape), n_threads=self.n_threads)
 
     @property
@@ -915,7 +923,7 @@ class Dataset:
             data (np.ndarray): data to write; shape determines the roi shape.
         """
         if self._vlen:
-            data = np.asarray(data)
+            data = _vlen_array(data)
             self._write_vlen(start, data.shape, data)
             return
         _z5py.write_subarray(self._impl,

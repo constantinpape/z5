@@ -153,6 +153,19 @@ class BytesMixin:
         with self.assertRaises(TypeError):
             ds[:] = mixed
 
+    def test_list_keeps_trailing_nuls(self):
+        # lists go through object arrays: an S array would drop trailing NULs
+        ds = self._create()
+        ds[0, :] = [b'a\x00', b'b', b'\x00\x00', b'']
+        ds.write_subarray((1, 0), [[b'c\x00', b'd'], [b'e', b'f\x00\x00']])
+        ds[2, 2:] = (b'g\x00', b'h')
+        self.assertEqual(ds[0].tolist(), [b'a\x00', b'b', b'\x00\x00', b''])
+        self.assertEqual(ds[1:3, :2].tolist(), [[b'c\x00', b'd'], [b'e', b'f\x00\x00']])
+        self.assertEqual(ds[2, 2:].tolist(), [b'g\x00', b'h'])
+        # a list with an item that isn't bytes is still refused
+        with self.assertRaisesRegex(TypeError, 'Variable-length bytes datasets take bytes data'):
+            ds[0, :] = [b'a', 'b', b'c', b'd']
+
     def test_non_bytes_items(self):
         # object arrays with items that aren't bytes get a clear error, and
         # nothing is written (or created)
