@@ -214,6 +214,16 @@ namespace z5 {
         return std::accumulate(shape.begin(), shape.end(), std::size_t(1), std::multiplies<std::size_t>());
     }
 
+    // decode UTF-8; invalid data raises UnicodeDecodeError (nb::str would raise
+    // a RuntimeError without the position)
+    inline nb::str decodeUtf8(const std::string & item) {
+        PyObject * str = PyUnicode_DecodeUTF8(item.data(), static_cast<Py_ssize_t>(item.size()), nullptr);
+        if(str == nullptr) {
+            throw nb::python_error();
+        }
+        return nb::steal<nb::str>(str);
+    }
+
     template<bool BYTES>
     inline nb::list toPyItems(const std::vector<std::string> & items) {
         nb::list out;
@@ -221,8 +231,7 @@ namespace z5 {
             if constexpr(BYTES) {
                 out.append(nb::bytes(item.data(), item.size()));
             } else {
-                // decodes UTF-8; invalid data raises UnicodeDecodeError
-                out.append(nb::str(item.data(), item.size()));
+                out.append(decodeUtf8(item));
             }
         }
         return out;
@@ -474,7 +483,7 @@ namespace z5 {
                 if(ds.getDtype() == types::vlen_bytes) {
                     return nb::bytes(fill.data(), fill.size());
                 }
-                return nb::str(fill.data(), fill.size());
+                return decodeUtf8(fill);
             })
 
             .def("remove_chunk", &Dataset::removeChunk, nb::arg("chunk_id"),

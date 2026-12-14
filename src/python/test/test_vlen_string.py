@@ -206,6 +206,19 @@ class StringArrayMixin:
             with self.assertRaises(RuntimeError, msg=key):
                 self._open(key)[:]
 
+    def test_invalid_utf8(self):
+        # a chunk with an item that isn't UTF-8 raises UnicodeDecodeError
+        data = DATA.copy()
+        data[0, 0] = '\x7f\x7f\x7f'
+        self._write_array('data', data, encode=lambda b: b.replace(b'\x7f\x7f\x7f', b'\xff\xfe\xfd'))
+        ds = self._open()
+        with self.assertRaises(UnicodeDecodeError):
+            ds[:]
+        with self.assertRaises(UnicodeDecodeError):
+            ds.read_chunk((0, 0))
+        # the other chunks read fine
+        self._assert_equal(ds[:, 2:], DATA[:, 2:])
+
     #
     # writing
     #
