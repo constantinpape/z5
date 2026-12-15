@@ -1,4 +1,4 @@
-"""Fill values that a double can't hold, and fill_value parsing.
+"""Fill values that a double can't hold, fill_value parsing, and float fill values.
 
 z5 used to keep fill values as a double, which rounds int64 / uint64 values
 beyond 2^53. These tests write with z5, read the
@@ -129,6 +129,49 @@ class FillValueMixin:
             self.assertEqual(self._read_meta(key)['fill_value'], expected, key)
             self._assert_fill_bits(self._open(key), dtype, _bits(fv, dtype), key)
             self.assertEqual(ds.fillvalue.dtype, np.dtype(dtype))
+
+    def test_floats_rounded(self):
+        # a float fill value is rounded to the dtype, so the metadata holds the
+        # value of the elements; a value out of range becomes infinity (as in numpy)
+        float32_max = float(np.finfo('float32').max)
+        cases = [('float32', 0.1, float(np.float32(0.1))), ('float32', 1e39, 'Infinity'),
+                 ('float32', -1e39, '-Infinity'), ('float32', 1e-50, 0.0),
+                 ('float32', float32_max, float32_max), ('float32', 2.0**128 - 2.0**103, 'Infinity'),
+                 ('float16', 0.1, float(np.float16(0.1))), ('float16', 1e6, 'Infinity'),
+                 ('float16', 1e-10, 0.0), ('float64', 0.1, 0.1), ('float64', 1e300, 1e300)]
+        for i, (dtype, fv, expected) in enumerate(cases):
+            key = 'r%i' % i
+            msg = '%s %r' % (dtype, fv)
+            ds = self._create(key, dtype, fv)
+            self.assertEqual(self._read_meta(key)['fill_value'], expected, msg)
+            with np.errstate(over='ignore'):
+                bits = _bits(fv, dtype)
+            self._assert_fill_bits(ds, dtype, bits, msg)
+            # the metadata of another writer can hold the value that is not rounded
+            self._set_fill(key, fv)
+            self._assert_fill_bits(self._open(key), dtype, bits, msg)
+
+    def _stored(self, key):
+        """ The chunk or shard entries of a dataset. """
+        return [name for name in os.listdir(os.path.join(self.path, key))
+                if not name.startswith('.') and name != 'zarr.json']
+
+    def test_float_fill_chunks(self):
+        # a chunk is not stored if all its elements have the bits of the fill value:
+        # -0.0 is not the fill value 0.0, and the default NaN is the fill value NaN
+        cases = [(0., 0., False), (0., -0., True), (-0., 0., True), (-0., -0., False),
+                 (2.5, 2.5, False), (np.nan, np.nan, False), (np.nan, -np.nan, True),
+                 (np.nan, 0., True)]
+        for dtype in ('float16', 'float32', 'float64'):
+            for i, (fv, value, stored) in enumerate(cases):
+                key = '%s_%i' % (dtype, i)
+                msg = '%s fill %r value %r' % (dtype, fv, value)
+                ds = self._create(key, dtype, fv)
+                data = np.full(self.chunks, value, dtype=dtype)
+                ds[:8, :8] = data
+                self.assertEqual(self._stored(key) != [], stored, msg)
+                # the elements read back with the bits that were written
+                self.assertEqual(self._open(key)[:8, :8].tobytes(), data.tobytes(), msg)
 
     def test_integer_fill_in_metadata(self):
         # integer fill values are written as JSON integers

@@ -1,5 +1,10 @@
 #pragma once
 
+#include <bit>
+#include <complex>
+#include <cstdint>
+#include <type_traits>
+
 #include "z5/handle.hxx"
 #include "z5/multiarray/array_util.hxx"
 #include "z5/util/vlen.hxx"
@@ -183,6 +188,30 @@ namespace util {
     }
 
 
+    // True if an element is stored as the fill value. float and double
+    // elements (also as parts of a complex element) are compared by their
+    // bits, as float16 elements are, which are uint16_t bits: -0.0 is not the
+    // fill value 0.0, and a NaN is the fill value if it has the bits of the
+    // NaN fill value. A chunk of fill values is not written and reads back as
+    // the fill value, so a comparison by value would lose the sign of -0.0.
+    template<class T>
+    inline bool isFillElement(const T & value, const T & fillValue) {
+        if constexpr(std::is_same_v<T, float>) {
+            return std::bit_cast<uint32_t>(value) == std::bit_cast<uint32_t>(fillValue);
+        } else if constexpr(std::is_same_v<T, double>) {
+            return std::bit_cast<uint64_t>(value) == std::bit_cast<uint64_t>(fillValue);
+        } else {
+            // a long double has padding bits and is compared by value
+            return value == fillValue;
+        }
+    }
+
+    template<class T>
+    inline bool isFillElement(const std::complex<T> & value, const std::complex<T> & fillValue) {
+        return isFillElement(value.real(), fillValue.real()) && isFillElement(value.imag(), fillValue.imag());
+    }
+
+
     template<class CHUNK, class T, class COMPRESSOR>
     inline bool data_to_buffer(const z5::handle::Chunk<CHUNK> & chunk,
                                const void * dataIn,
@@ -208,7 +237,7 @@ namespace util {
             // by reference: the elements can be strings
             const bool isEmpty = std::all_of(static_cast<const T*>(dataIn),
                                              static_cast<const T*>(dataIn) + chunkSize,
-                                             [&fillValue](const T & val){return val == fillValue;});
+                                             [&fillValue](const T & val){return isFillElement(val, fillValue);});
             // return false if the chunk is empty
             if(isEmpty) {
                 return false;

@@ -428,6 +428,68 @@ namespace z5 {
     }
 
 
+    // a float fill value is rounded to the data type, so the metadata holds
+    // the value of the elements
+    TEST_F(FactoryTest, CreateDatasetFloatFillValue) {
+        const double inf = std::numeric_limits<double>::infinity();
+        const double floatMax = std::numeric_limits<float>::max();
+        // from this value on, a float rounds to infinity
+        const double floatOverflow = 0x1.ffffffp+127;
+        // data type, fill value, rounded fill value
+        const std::vector<std::tuple<std::string, double, double>> cases{
+            {"float32", 0.1, static_cast<double>(0.1f)}, {"float32", 0.5, 0.5},
+            {"float32", 1e39, inf}, {"float32", -1e39, -inf}, {"float32", 1e-50, 0.},
+            {"float32", floatMax, floatMax}, {"float32", floatOverflow, inf},
+            {"float32", std::nextafter(floatOverflow, 0.), floatMax},
+            {"float16", 0.1, 0.0999755859375}, {"float16", 1e6, inf}, {"float16", 1e-10, 0.},
+            {"float64", 0.1, 0.1}, {"float64", 1e300, 1e300}};
+        for(const int zarrFormat : {2, 3}) {
+            for(const auto & [dtype, value, expected] : cases) {
+                const std::string msg = dtype + " " + std::to_string(value);
+                DatasetOptions options;
+                options.zarrFormat = zarrFormat;
+                options.fillValue = value;
+                DatasetMetadata m;
+                createDatasetMetadata(dtype, types::ShapeType({10}), types::ShapeType({5}), true, options, m);
+                ASSERT_EQ(m.fillValue, types::FillValue(expected)) << msg;
+
+                nlohmann::json j;
+                m.toJson(j);
+                if(std::isinf(expected)) {
+                    ASSERT_EQ(j["fill_value"], expected > 0 ? "Infinity" : "-Infinity") << msg;
+                } else {
+                    ASSERT_EQ(j["fill_value"].get<double>(), expected) << msg;
+                }
+
+                // metadata of another writer can hold the value that is not rounded
+                ASSERT_EQ(types::fillValueFromJson(value, m.dtype, zarrFormat), types::FillValue(expected)) << msg;
+                // and so can a DatasetMetadata that is built by hand
+                types::fillValueToJson(m.dtype, value, j);
+                ASSERT_EQ(j, nlohmann::json(std::isinf(expected) ? nlohmann::json(expected > 0 ? "Infinity" : "-Infinity")
+                                                                 : nlohmann::json(expected))) << msg;
+            }
+        }
+
+        // the elements of complex64 are floats
+        ASSERT_EQ(types::normalizeFillValue(0.1, types::complex64, false),
+                  types::FillValue(static_cast<double>(0.1f)));
+        ASSERT_EQ(types::normalizeFillValue(1e39, types::complex64, false), types::FillValue(inf));
+        ASSERT_EQ(types::normalizeFillValue(0.1, types::complex128, false), types::FillValue(0.1));
+
+        // the fill value of the dataset is the rounded value
+        fs::path p = tmp / "fill_float.zr";
+        z5::filesystem::handle::File file(p);
+        z5::createFile(file, true, 3);
+        DatasetOptions options;
+        options.zarrFormat = 3;
+        options.fillValue = 1e39;
+        auto ds = createDataset(file, "f32", "float32", types::ShapeType({10}), types::ShapeType({5}), options);
+        float fill = 0;
+        ds->getFillValue(&fill);
+        ASSERT_EQ(fill, std::numeric_limits<float>::infinity());
+    }
+
+
     TEST_F(FactoryTest, CreateDatasetCrc32c) {
         fs::path p = tmp / "f.zr";
         z5::filesystem::handle::File file(p);
