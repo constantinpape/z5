@@ -4,6 +4,7 @@
 #include "z5/util/blocking.hxx"
 #include "z5/util/base64.hxx"
 #include "z5/types/float16.hxx"
+#include "z5/util/format_data.hxx"
 
 
 namespace test_util_detail {
@@ -205,6 +206,37 @@ namespace util {
         for(const auto & c : cases) {
             EXPECT_EQ(types::doubleToFloat16(c.first), c.second) << c.first;
         }
+    }
+
+    // float elements are compared with the fill value by their bits
+    TEST(FillElementTest, FloatBits) {
+        const float nanf = std::numeric_limits<float>::quiet_NaN();
+        EXPECT_TRUE(isFillElement(0.f, 0.f));
+        EXPECT_TRUE(isFillElement(-2.5f, -2.5f));
+        EXPECT_FALSE(isFillElement(-0.f, 0.f));
+        EXPECT_FALSE(isFillElement(0.f, -0.f));
+        EXPECT_TRUE(isFillElement(nanf, nanf));
+        EXPECT_FALSE(isFillElement(std::bit_cast<float>(0x7fc00001u), nanf));
+        EXPECT_FALSE(isFillElement(-nanf, nanf));
+
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_TRUE(isFillElement(0., 0.));
+        EXPECT_FALSE(isFillElement(-0., 0.));
+        EXPECT_TRUE(isFillElement(nan, nan));
+        EXPECT_FALSE(isFillElement(std::bit_cast<double>(uint64_t(0x7ff8000000000001)), nan));
+
+        using Complex = std::complex<float>;
+        EXPECT_TRUE(isFillElement(Complex(1.f, 0.f), Complex(1.f, 0.f)));
+        EXPECT_FALSE(isFillElement(Complex(1.f, -0.f), Complex(1.f, 0.f)));
+        EXPECT_FALSE(isFillElement(Complex(-0.f, 0.f), Complex(0.f, 0.f)));
+        EXPECT_TRUE(isFillElement(Complex(nanf, 0.f), Complex(nanf, 0.f)));
+        EXPECT_TRUE(isFillElement(std::complex<double>(nan, -0.), std::complex<double>(nan, -0.)));
+
+        // the other element types are compared by value
+        EXPECT_TRUE(isFillElement(uint16_t(0x7e00), uint16_t(0x7e00)));
+        EXPECT_FALSE(isFillElement(int8_t(-1), int8_t(1)));
+        EXPECT_TRUE(isFillElement(std::string("a"), std::string("a")));
+        EXPECT_FALSE(isFillElement(std::string("a"), std::string()));
     }
 
 }

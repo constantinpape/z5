@@ -24,6 +24,9 @@ namespace types {
     // and byte string types (the raw bytes; the metadata stores a bytes fill
     // value base64-encoded). Read the typed value with fillValueAs<T>().
     //
+    // A float fill value is rounded to the data type (roundToFloatDtype), so
+    // the metadata holds the value that the elements have.
+    //
     // NaN payloads are not kept: every NaN becomes the default quiet NaN and is
     // written as "NaN", as zarr-python does.
     using FillValue = std::variant<double, int64_t, uint64_t, std::string, bool>;
@@ -182,6 +185,30 @@ namespace types {
     }
 
 
+    // `d` as a float (round to nearest, ties to even, as numpy); out of range
+    // values become infinity
+    inline float doubleToFloat32(const double d) {
+        // the largest float is 2^128 - 2^104; from 2^128 - 2^103 on, values
+        // round to infinity (a cast of them is undefined behavior)
+        if(std::fabs(d) >= 0x1.ffffffp+127) {
+            const float infinity = std::numeric_limits<float>::infinity();
+            return d < 0 ? -infinity : infinity;
+        }
+        return static_cast<float>(d);
+    }
+
+
+    // `d` rounded to the precision of the elements of a float or complex
+    // `dtype`: the value that fillValueElement gives, as a double
+    inline double roundToFloatDtype(const double d, const Datatype dtype) {
+        switch(dtype) {
+            case float16: return float16ToDouble(doubleToFloat16(d));
+            case float32: case complex64: return doubleToFloat32(d);
+            default: return d;
+        }
+    }
+
+
     // Bring a fill value into the form described at FillValue, checking it
     // fits the data type. `strict` (zarr v3) refuses a non-integral value for
     // an integer type; otherwise (zarr v2, n5) it is truncated, as before.
@@ -205,7 +232,7 @@ namespace types {
                 return static_cast<double>(x);
             }
         }, v);
-        return std::isnan(d) ? std::numeric_limits<double>::quiet_NaN() : d;
+        return std::isnan(d) ? std::numeric_limits<double>::quiet_NaN() : roundToFloatDtype(d, dtype);
     }
 
 
@@ -331,7 +358,7 @@ namespace types {
 
         // float and complex types
         if(j.is_number()) {
-            return j.get<double>();
+            return normalizeFillValue(j.get<double>(), dtype, v3);
         }
         if(!j.is_string()) {
             invalid(j.dump(), dtype, "expected a number or a string");
@@ -378,16 +405,18 @@ namespace types {
             return;
         }
         if(const auto * d = std::get_if<double>(&v)) {
-            if(std::isnan(*d)) {
+            // a value that is not normalized (a DatasetMetadata built by hand)
+            // is rounded to the data type here
+            const double x = isIntegerDtype(dtype) ? *d : roundToFloatDtype(*d, dtype);
+            if(std::isnan(x)) {
                 j = "NaN";
-            } else if(std::isinf(*d)) {
-                j = *d > 0 ? "Infinity" : "-Infinity";
+            } else if(std::isinf(x)) {
+                j = x > 0 ? "Infinity" : "-Infinity";
             } else if(isIntegerDtype(dtype)) {
-                // not normalized (a DatasetMetadata built by hand): write an
-                // integer, which zarr v3 requires for integer types
-                fillValueToJson(dtype, normalizeFillValue(*d, dtype, false), j);
+                // write an integer, which zarr v3 requires for integer types
+                fillValueToJson(dtype, normalizeFillValue(x, dtype, false), j);
             } else {
-                j = *d;
+                j = x;
             }
             return;
         }

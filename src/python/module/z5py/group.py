@@ -238,7 +238,8 @@ class Group(Mapping):
                 cast: a value the dtype can't hold (e.g. ``np.int64(300)`` for int8)
                 raises ValueError, and a non-integral one for an integer dtype is
                 refused in zarr v3 and truncated in zarr v2. A bool dataset takes
-                only True / False or 0 / 1.
+                only True / False or 0 / 1. A float value is rounded to the dtype;
+                a value out of range becomes infinity.
             n_threads (int): number of threads used for chunk I/O (default: 1).
             shards (tuple): shard shape, a multiple of ``chunks``; enables the
                 ``sharding_indexed`` codec (only zarr v3) (default: None).
