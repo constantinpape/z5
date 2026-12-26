@@ -48,11 +48,12 @@ namespace z5 {
                 if(fill_value_base64) {
                     value = util::base64Decode(*fill_value_base64);
                 }
-                const auto dtypeIt = types::Datatypes::n5ToDtype().find(dtype);
-                if(dtypeIt != types::Datatypes::n5ToDtype().end()) {
+                types::Datatype parsedDtype;
+                std::size_t elementSize;
+                if(types::parseDtypeName(dtype, parsedDtype, elementSize)) {
                     try {
-                        types::normalizeFillValue(value, dtypeIt->second,
-                                                  root.isZarr() && zarr_format == 3);
+                        types::normalizeFillValue(value, parsedDtype,
+                                                  root.isZarr() && zarr_format == 3, elementSize);
                     } catch(const std::runtime_error & e) {
                         throw nb::value_error(e.what());
                     }
