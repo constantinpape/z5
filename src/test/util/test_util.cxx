@@ -158,6 +158,22 @@ namespace util {
         EXPECT_TRUE(blocking.getCoordinatesInRoi(coord, {}, {}, beginInRoi, shapeInRoi, beginInBlock));
     }
 
+    // blocks more than 2^31 elements away from the begin or end of the roi
+    TEST(BlockingTest, RoiLongerThanInt) {
+        const std::size_t block = std::size_t(1) << 28;
+        const std::size_t size = (std::size_t(1) << 32) + 10;
+        const Blocking blocking({size}, {block});
+        ASSERT_EQ(blocking.numberOfBlocks(), 17u);
+
+        types::ShapeType beginInRoi, shapeInRoi, beginInBlock;
+        for(std::size_t i = 0; i < blocking.numberOfBlocks(); ++i) {
+            EXPECT_TRUE(blocking.getCoordinatesInRoi({i}, {0}, {size}, beginInRoi, shapeInRoi, beginInBlock));
+            EXPECT_EQ(beginInRoi[0], i * block);
+            EXPECT_EQ(shapeInRoi[0], i < 16 ? block : 10u);
+            EXPECT_EQ(beginInBlock[0], 0u);
+        }
+    }
+
     // base64 as zarr-python writes bytes fill values (RFC 4648, padded)
     TEST(Base64Test, RoundTrip) {
         const std::vector<std::pair<std::string, std::string>> cases{
