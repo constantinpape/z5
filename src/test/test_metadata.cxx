@@ -102,6 +102,43 @@ namespace z5 {
     }
 
 
+    // a missing required key must throw, also in builds with NDEBUG
+    TEST_F(MetadataTest, MissingKeys) {
+        for(const std::string key : {"dtype", "shape", "chunks", "fill_value", "compressor"}) {
+            auto j = jZarr;
+            j.erase(key);
+            DatasetMetadata metadata;
+            EXPECT_THROW(metadata.fromJson(j, true), std::exception) << key;
+        }
+        {
+            auto j = jZarr;
+            j["compressor"].erase("id");
+            DatasetMetadata metadata;
+            EXPECT_THROW(metadata.fromJson(j, true), std::exception);
+        }
+        for(const std::string key : {"dataType", "dimensions", "blockSize"}) {
+            auto j = jN5;
+            j.erase(key);
+            DatasetMetadata metadata;
+            EXPECT_THROW(metadata.fromJson(j, false), std::exception) << key;
+        }
+    }
+
+
+    TEST_F(MetadataTest, MissingCompressionOptions) {
+        types::CompressionOptions options;
+        const auto empty = nlohmann::json::object();
+        #ifdef WITH_ZLIB
+        EXPECT_THROW(types::readZarrCompressionOptionsFromJson(types::zlib, empty, options), std::exception);
+        EXPECT_THROW(types::readN5CompressionOptionsFromJson(types::zlib, empty, options), std::exception);
+        #endif
+        #ifdef WITH_BLOSC
+        EXPECT_THROW(types::readZarrCompressionOptionsFromJson(types::blosc, empty, options), std::exception);
+        EXPECT_THROW(types::readN5CompressionOptionsFromJson(types::blosc, empty, options), std::exception);
+        #endif
+    }
+
+
     TEST_F(MetadataTest, WriteMetadata) {
         fs::path mdata("data.zr/data/.zarray");
         fs::remove(mdata);
