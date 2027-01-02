@@ -157,15 +157,15 @@ namespace z5 {
                 dtype = objectDtypeFromFilters(j.contains("filters") ? j.at("filters") : nlohmann::json());
             } else {
                 try {
-                    dtype = types::Datatypes::zarrToDtype().at(j["dtype"]);
+                    dtype = types::Datatypes::zarrToDtype().at(j.at("dtype"));
                 } catch(std::out_of_range) {
-                    throw std::runtime_error("Unsupported zarr dtype: " + static_cast<std::string>(j["dtype"]));
+                    throw std::runtime_error("Unsupported zarr dtype: " + static_cast<std::string>(j.at("dtype")));
                 }
             }
-            shape = types::ShapeType(j["shape"].begin(), j["shape"].end());
-            chunkShape = types::ShapeType(j["chunks"].begin(), j["chunks"].end());
+            shape = types::ShapeType(j.at("shape").begin(), j.at("shape").end());
+            chunkShape = types::ShapeType(j.at("chunks").begin(), j.at("chunks").end());
 
-            fillValue = types::fillValueFromJson(j["fill_value"], dtype, 2);
+            fillValue = types::fillValueFromJson(j.at("fill_value"), dtype, 2);
 
             auto jIt = j.find("dimension_separator");
             if(jIt != j.end()) {
@@ -174,9 +174,9 @@ namespace z5 {
                 zarrDelimiter = ".";
             }
 
-            const auto & compressionOpts = j["compressor"];
+            const auto & compressionOpts = j.at("compressor");
 
-            std::string zarrCompressorId = compressionOpts.is_null() ? "raw" : compressionOpts["id"];
+            std::string zarrCompressorId = compressionOpts.is_null() ? "raw" : compressionOpts.at("id");
             try {
                 compressor = types::Compressors::zarrToCompressor().at(zarrCompressorId);
             } catch(std::out_of_range) {
@@ -189,19 +189,19 @@ namespace z5 {
 
         void fromJsonN5(const nlohmann::json & j) {
 
-            dtype = types::Datatypes::n5ToDtype().at(j["dataType"]);
+            dtype = types::Datatypes::n5ToDtype().at(j.at("dataType"));
             // n5's own "string" type is encoded differently from zarr's vlen
             // codecs, and the zarr-only names aren't n5 types
             if(!types::isN5Dtype(dtype)) {
-                throw std::runtime_error("z5: n5 data type " + j["dataType"].get<std::string>() +
+                throw std::runtime_error("z5: n5 data type " + j.at("dataType").get<std::string>() +
                                          " is not supported");
             }
 
             // N5-Axis order: we need to reverse the shape when reading from metadata
-            shape = types::ShapeType(j["dimensions"].rbegin(), j["dimensions"].rend());
+            shape = types::ShapeType(j.at("dimensions").rbegin(), j.at("dimensions").rend());
 
             // N5-Axis order: we need to reverse the chunk shape when reading from metadata
-            chunkShape = types::ShapeType(j["blockSize"].rbegin(), j["blockSize"].rend());
+            chunkShape = types::ShapeType(j.at("blockSize").rbegin(), j.at("blockSize").rend());
 
             // we need to deal with two different encodings for compression in n5:
             // in the old format, we only have the field 'compressionType', indicating which compressor should be used
